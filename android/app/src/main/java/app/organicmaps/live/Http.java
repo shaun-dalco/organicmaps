@@ -23,7 +23,7 @@ final class Http
   }
 
   private static final int TIMEOUT_MS = 15_000;
-  private static final String USER_AGENT = "OrganicMaps-LiveLayers/1.0 (personal build)";
+  private static final String USER_AGENT = "OrganicMaps-LiveLayers/1.0 (+https://github.com/organicmaps/organicmaps)";
 
   private Http() {}
 

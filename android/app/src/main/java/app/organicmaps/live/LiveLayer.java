@@ -44,9 +44,9 @@ abstract class LiveLayer
 
   void onViewportChanged(@NonNull MapViewport viewport) {}
 
-  /** Returns a description of the item under the given pixel, or null if there is none. */
+  /** Returns what to do when the given pixel is tapped, or null if nothing of this layer is there. */
   @Nullable
-  String hitTest(@NonNull MapViewport viewport, float x, float y)
+  Runnable tapAction(@NonNull MapViewport viewport, float x, float y)
   {
     return null;
   }

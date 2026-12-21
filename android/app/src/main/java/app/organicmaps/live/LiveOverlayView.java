@@ -6,7 +6,6 @@ import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.Insets;
@@ -38,7 +37,9 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
   private boolean mAttached;
   private int mTopInset;
   @Nullable
-  private String mPendingTapInfo;
+  private Runnable mPendingTap;
+  @Nullable
+  private LiveInfoSheet mInfoSheet;
   private float mDownX;
   private float mDownY;
   private final int mTouchSlop;
@@ -76,6 +77,15 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
   int getTopInset()
   {
     return mTopInset;
+  }
+
+  /** The shared details drawer, or null if the screen has none. */
+  @Nullable
+  LiveInfoSheet infoSheet()
+  {
+    if (mInfoSheet == null)
+      mInfoSheet = LiveInfoSheet.find(this);
+    return mInfoSheet;
   }
 
   @Override
@@ -176,36 +186,37 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
     {
     case MotionEvent.ACTION_DOWN ->
     {
-      mPendingTapInfo = hitTest(event.getX(), event.getY());
+      mPendingTap = tapAction(event.getX(), event.getY());
       mDownX = event.getX();
       mDownY = event.getY();
       // Returning false lets the map handle the whole gesture.
-      return mPendingTapInfo != null;
+      return mPendingTap != null;
     }
     case MotionEvent.ACTION_MOVE ->
     {
       if (Math.hypot(event.getX() - mDownX, event.getY() - mDownY) > mTouchSlop)
-        mPendingTapInfo = null;
+        mPendingTap = null;
       return true;
     }
     case MotionEvent.ACTION_UP ->
     {
-      if (mPendingTapInfo != null)
+      if (mPendingTap != null)
       {
-        Toast.makeText(getContext(), mPendingTapInfo, Toast.LENGTH_LONG).show();
+        final Runnable tap = mPendingTap;
+        mPendingTap = null;
         performClick();
+        tap.run();
       }
-      mPendingTapInfo = null;
       return true;
     }
     case MotionEvent.ACTION_CANCEL ->
     {
-      mPendingTapInfo = null;
+      mPendingTap = null;
       return true;
     }
     default ->
     {
-      return mPendingTapInfo != null;
+      return mPendingTap != null;
     }
     }
   }
@@ -217,7 +228,7 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
   }
 
   @Nullable
-  private String hitTest(float x, float y)
+  private Runnable tapAction(float x, float y)
   {
     final MapViewport viewport = mViewport;
     if (viewport == null || viewport.isPerspective)
@@ -227,9 +238,9 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
     {
       if (!mLayers[i].isActive())
         continue;
-      final String info = mLayers[i].hitTest(viewport, x, y);
-      if (info != null)
-        return info;
+      final Runnable action = mLayers[i].tapAction(viewport, x, y);
+      if (action != null)
+        return action;
     }
     return null;
   }

@@ -3,12 +3,16 @@ package app.organicmaps.live;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.RectF;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.os.SystemClock;
 import android.util.LruCache;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageButton;
+import android.widget.SeekBar;
+import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import app.organicmaps.R;
@@ -17,9 +21,12 @@ import app.organicmaps.sdk.util.log.Logger;
 import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,8 +36,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Animated rain radar loop from RainViewer, whose Australian coverage comes from the Bureau of Meteorology radar
- * network. Tiles stop at zoom 7, so closer views show scaled-up zoom 7 tiles.
+ * Rain radar from RainViewer (the Bureau of Meteorology network over Australia), recoloured to the BoM palette.
+ * A time slider runs from two hours ago through now (the middle) to a two-hour forecast. Between frames the rain is
+ * slid along its estimated motion and cross-faded; past the newest frame it is extrapolated along that motion.
  */
 final class RadarLayer extends LiveLayer
 {
@@ -38,14 +46,20 @@ final class RadarLayer extends LiveLayer
   private static final String INDEX_URL = "https://api.rainviewer.com/public/weather-maps.json";
   private static final int TILE_SIZE = 256;
   private static final int MAX_ZOOM = 7;
-  private static final int MIN_ZOOM = 2;
-  private static final int MAX_VISIBLE_TILES = 36;
-  /** RainViewer "Universal Blue" palette, smoothed, with snow shown. */
+  private static final int MIN_ZOOM = 3;
+  private static final int MAX_VISIBLE_TILES = 30;
+  /** Universal Blue palette (the only one on the free tier), smoothed, with snow. Recoloured on device. */
   private static final String TILE_SUFFIX = "/2/1_1.png";
   private static final long INDEX_REFRESH_SECONDS = 5 * 60;
-  private static final long FRAME_MS = 500;
-  private static final long LAST_FRAME_HOLD_MS = 2000;
-  private static final int OPACITY = 170;
+  private static final int RANGE_MINUTES = 120;
+  /** Slider steps per minute. */
+  private static final int STEPS_PER_MINUTE = 10;
+  /** Playback speed: radar minutes per real second. */
+  private static final double PLAY_MINUTES_PER_SECOND = 15;
+  private static final int OPACITY = 205;
+  /** Frames this far apart are used to estimate motion. */
+  private static final long FLOW_SPAN_SECONDS = 30 * 60;
+  private static final int MESH = 8;
 
   private static final class Frame
   {
@@ -71,15 +85,22 @@ final class RadarLayer extends LiveLayer
       this.x = x;
       this.y = y;
     }
+
+    @NonNull
+    String id()
+    {
+      return z + "/" + x + "/" + y;
+    }
   }
 
-  private final LruCache<String, Bitmap> mTiles = new LruCache<>(48 * 1024 * 1024) {
+  private final LruCache<String, Bitmap> mTiles = new LruCache<>(56 * 1024 * 1024) {
     @Override
     protected int sizeOf(String key, Bitmap value)
     {
       return value.getByteCount();
     }
   };
+  private final LruCache<String, byte[]> mIntensity = new LruCache<>(400);
   private final Set<String> mPending = new HashSet<>();
   private final Set<String> mFailed = new HashSet<>();
   @NonNull
@@ -87,46 +108,61 @@ final class RadarLayer extends LiveLayer
   private String mTileHost = "";
   @NonNull
   private List<TileKey> mVisible = new ArrayList<>();
-  private int mFrameIndex;
-  private long mFrameStartedMs;
   @Nullable
   private ScheduledFuture<?> mIndexPoll;
   private long mGeneration;
   @Nullable
   private ExecutorService mTileExecutor;
-  private final Paint mTilePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-  private final Paint mBadge = new Paint(Paint.ANTI_ALIAS_FLAG);
-  private final Paint mBadgeText = new Paint(Paint.ANTI_ALIAS_FLAG);
-  private final Matrix mMatrix = new Matrix();
-  private final float[] mSrc = {0, 0, TILE_SIZE, 0, 0, TILE_SIZE};
-  private final float[] mDst = new float[6];
-  private final RectF mBadgeRect = new RectF();
-  private final float mDensity;
+
+  // Motion field.
+  @NonNull
+  private RadarFlow mFlow = RadarFlow.NONE;
+  @Nullable
+  private String mFlowInputs;
+  private boolean mFlowRunning;
+  private final Map<String, float[]> mMeshFlow = new HashMap<>();
+
+  // Time slider.
+  /** Selected time relative to now, in minutes. */
+  private double mOffsetMinutes;
+  private boolean mPlaying;
+  private long mLastPlayTickMs;
+  @Nullable
+  private View mTimeBar;
+  @Nullable
+  private SeekBar mSeek;
+  @Nullable
+  private TextView mLabel;
+  @Nullable
+  private ImageButton mPlayButton;
   private final DateFormat mTimeFormat;
 
-  private final Runnable mAnimate = new Runnable() {
+  private final Paint mPaintA = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+  private final Paint mPaintB = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+  private final Paint mLayerPaint = new Paint();
+  private final float[] mVerts = new float[(MESH + 1) * (MESH + 1) * 2];
+  private final double[] mTmp = new double[2];
+
+  private final Runnable mRefreshLabel = new Runnable() {
     @Override
     public void run()
     {
       if (!isActive())
         return;
-      advanceFrame();
-      mHost.invalidate();
-      mHost.postDelayed(this, FRAME_MS);
+      updateLabel();
+      mHost.postDelayed(this, 30_000);
     }
   };
 
   RadarLayer(@NonNull LiveOverlayView host)
   {
     super(host);
-    mDensity = host.getResources().getDisplayMetrics().density;
     mTimeFormat = android.text.format.DateFormat.getTimeFormat(host.getContext());
-    mTilePaint.setAlpha(OPACITY);
-    mBadge.setColor(Color.argb(200, 0x20, 0x20, 0x20));
-    mBadgeText.setColor(Color.WHITE);
-    mBadgeText.setTextSize(12 * mDensity);
-    mBadgeText.setTextAlign(Paint.Align.CENTER);
+    mPaintB.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
   }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Lifecycle
 
   @Override
   protected void onStart()
@@ -135,8 +171,10 @@ final class RadarLayer extends LiveLayer
     mTileExecutor = Executors.newFixedThreadPool(4);
     mIndexPoll = mHost.executor().scheduleWithFixedDelay(() -> loadIndex(generation), 0, INDEX_REFRESH_SECONDS,
                                                          TimeUnit.SECONDS);
-    mFrameStartedMs = SystemClock.uptimeMillis();
-    mHost.postDelayed(mAnimate, FRAME_MS);
+    mOffsetMinutes = 0;
+    mPlaying = false;
+    bindTimeBar(true);
+    mHost.postDelayed(mRefreshLabel, 30_000);
   }
 
   @Override
@@ -146,13 +184,120 @@ final class RadarLayer extends LiveLayer
     if (mIndexPoll != null)
       mIndexPoll.cancel(false);
     mIndexPoll = null;
-    mHost.removeCallbacks(mAnimate);
     if (mTileExecutor != null)
       mTileExecutor.shutdownNow();
     mTileExecutor = null;
     mPending.clear();
     mFailed.clear();
+    mPlaying = false;
+    mHost.removeCallbacks(mRefreshLabel);
+    bindTimeBar(false);
   }
+
+  private void bindTimeBar(boolean show)
+  {
+    if (mTimeBar == null)
+    {
+      mTimeBar = mHost.getRootView().findViewById(R.id.live_radar_timebar);
+      if (mTimeBar == null)
+        return;
+      mSeek = mTimeBar.findViewById(R.id.live_radar_seek);
+      mLabel = mTimeBar.findViewById(R.id.live_radar_label);
+      mPlayButton = mTimeBar.findViewById(R.id.live_radar_play);
+      final TextView min = mTimeBar.findViewById(R.id.live_radar_min);
+      final TextView max = mTimeBar.findViewById(R.id.live_radar_max);
+      min.setText(mHost.getContext().getString(R.string.live_radar_past_end, RANGE_MINUTES / 60));
+      max.setText(mHost.getContext().getString(R.string.live_radar_forecast_end, RANGE_MINUTES / 60));
+      mSeek.setMax(2 * RANGE_MINUTES * STEPS_PER_MINUTE);
+      mSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        @Override
+        public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser)
+        {
+          if (!fromUser)
+            return;
+          mOffsetMinutes = progress / (double) STEPS_PER_MINUTE - RANGE_MINUTES;
+          // Snap to now near the middle, so it's easy to get back to the present.
+          if (Math.abs(mOffsetMinutes) < 4)
+            mOffsetMinutes = 0;
+          updateLabel();
+          mHost.invalidate();
+        }
+
+        @Override
+        public void onStartTrackingTouch(SeekBar seekBar)
+        {
+          setPlaying(false);
+        }
+
+        @Override
+        public void onStopTrackingTouch(SeekBar seekBar)
+        {
+          if (mOffsetMinutes == 0)
+            seekBar.setProgress(RANGE_MINUTES * STEPS_PER_MINUTE);
+        }
+      });
+      mPlayButton.setOnClickListener(v -> setPlaying(!mPlaying));
+    }
+    if (show)
+    {
+      final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) mTimeBar.getLayoutParams();
+      lp.topMargin = mHost.getTopInset() + (int) (8 * mHost.getResources().getDisplayMetrics().density);
+      mTimeBar.setLayoutParams(lp);
+      syncSeek();
+      setPlaying(false);
+      updateLabel();
+    }
+    mTimeBar.setVisibility(show ? View.VISIBLE : View.GONE);
+  }
+
+  private void setPlaying(boolean playing)
+  {
+    mPlaying = playing;
+    mLastPlayTickMs = SystemClock.uptimeMillis();
+    if (mPlayButton != null)
+    {
+      mPlayButton.setImageResource(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+      mPlayButton.setContentDescription(
+          mHost.getContext().getString(playing ? R.string.live_radar_pause : R.string.live_radar_play));
+    }
+    if (playing)
+    {
+      if (mOffsetMinutes >= RANGE_MINUTES - 1)
+        mOffsetMinutes = -RANGE_MINUTES;
+      mHost.postInvalidateOnAnimation();
+    }
+  }
+
+  private void syncSeek()
+  {
+    if (mSeek != null)
+      mSeek.setProgress((int) Math.round((mOffsetMinutes + RANGE_MINUTES) * STEPS_PER_MINUTE));
+  }
+
+  private void updateLabel()
+  {
+    if (mLabel == null)
+      return;
+    final long time = selectedTime();
+    final String clock = mTimeFormat.format(new Date(time * 1000));
+    final int minutes = (int) Math.round(mOffsetMinutes);
+    final String text;
+    if (minutes == 0)
+      text = mHost.getContext().getString(R.string.live_radar_now_label, clock);
+    else if (minutes < 0)
+      text = mHost.getContext().getString(R.string.live_radar_past_label, -minutes, clock);
+    else
+      text = mHost.getContext().getString(R.string.live_radar_forecast_label, minutes, clock);
+    mLabel.setText(text);
+  }
+
+  private long selectedTime()
+  {
+    return System.currentTimeMillis() / 1000 + Math.round(mOffsetMinutes * 60);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Data
 
   private void loadIndex(long generation)
   {
@@ -163,15 +308,12 @@ final class RadarLayer extends LiveLayer
       final JSONObject radar = root.getJSONObject("radar");
       final List<Frame> frames = new ArrayList<>();
       addFrames(radar.optJSONArray("past"), frames);
-      addFrames(radar.optJSONArray("nowcast"), frames);
       mHost.post(() -> {
         if (generation != mGeneration || frames.isEmpty())
           return;
         mTileHost = host;
         mFrames = frames;
         mFailed.clear();
-        mFrameIndex = frames.size() - 1;
-        mFrameStartedMs = SystemClock.uptimeMillis();
         requestTiles();
         mHost.invalidate();
       });
@@ -200,9 +342,10 @@ final class RadarLayer extends LiveLayer
     final int h = mHost.getHeight();
     if (w == 0 || h == 0)
       return;
-    // Pick a tile zoom where a tile covers roughly 512 screen pixels or more.
+    // Pick a tile zoom where a tile covers roughly 400 screen pixels or more.
     final double pixelsPerWorld = viewport.pixelsPerUnit() * 360;
-    final int z = (int) Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.floor(Math.log(pixelsPerWorld / 512) / Math.log(2))));
+    final int z =
+        (int) Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.floor(Math.log(pixelsPerWorld / 400) / Math.log(2))));
     final int n = 1 << z;
     double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, minY = Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
     final double[][] corners = {{0, 0}, {w, 0}, {0, h}, {w, h}};
@@ -240,17 +383,20 @@ final class RadarLayer extends LiveLayer
     return mTileHost + f.path + "/" + TILE_SIZE + "/" + t.z + "/" + t.x + "/" + t.y + TILE_SUFFIX;
   }
 
-  /** Requests missing tiles for every frame, newest first. */
+  /** Requests missing tiles for every frame, the frame nearest the selected time first. */
   private void requestTiles()
   {
     if (!isActive() || mFrames.isEmpty() || mTileExecutor == null)
       return;
     final long generation = mGeneration;
-    for (int i = mFrames.size() - 1; i >= 0; --i)
+    final List<Frame> order = new ArrayList<>(mFrames);
+    final long target = Math.min(selectedTime(), mFrames.get(mFrames.size() - 1).time);
+    Collections.sort(order, (a, b) -> Long.compare(Math.abs(a.time - target), Math.abs(b.time - target)));
+    for (Frame f : order)
     {
       for (TileKey t : mVisible)
       {
-        final String url = tileUrl(mFrames.get(i), t);
+        final String url = tileUrl(f, t);
         if (mTiles.get(url) != null || mPending.contains(url) || mFailed.contains(url))
           continue;
         mPending.add(url);
@@ -261,113 +407,205 @@ final class RadarLayer extends LiveLayer
 
   private void loadTile(@NonNull String url, long generation)
   {
-    Bitmap bitmap = null;
+    RadarColors.Result result = null;
     try
     {
       final byte[] data = Http.get(url);
-      bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
+      final Bitmap raw = BitmapFactory.decodeByteArray(data, 0, data.length);
+      if (raw != null)
+        result = RadarColors.recolor(raw);
     }
     catch (Exception e)
     {
       Logger.w(TAG, "Radar tile failed: " + url, e);
     }
-    final Bitmap result = bitmap;
+    final RadarColors.Result r = result;
     mHost.post(() -> {
       if (generation != mGeneration)
         return;
       mPending.remove(url);
-      if (result == null)
+      if (r == null)
         mFailed.add(url);
       else
-        mTiles.put(url, result);
+      {
+        mTiles.put(url, r.bitmap);
+        mIntensity.put(url, r.intensity);
+        maybeComputeFlow();
+        mHost.invalidate();
+      }
     });
   }
 
-  private boolean isFrameReady(int index)
+  /** Estimates the motion field once the newest frame and one about 30 minutes older are loaded. */
+  private void maybeComputeFlow()
   {
-    final Frame f = mFrames.get(index);
+    if (mFlowRunning || mFrames.size() < 2 || mVisible.isEmpty())
+      return;
+    final Frame newest = mFrames.get(mFrames.size() - 1);
+    Frame older = mFrames.get(0);
+    for (Frame f : mFrames)
+      if (newest.time - f.time >= FLOW_SPAN_SECONDS)
+        older = f;
+    final StringBuilder inputs = new StringBuilder(newest.path).append('|').append(older.path);
+    final List<int[]> keys = new ArrayList<>();
+    final List<byte[]> a = new ArrayList<>();
+    final List<byte[]> b = new ArrayList<>();
     for (TileKey t : mVisible)
     {
-      final String url = tileUrl(f, t);
-      if (mTiles.get(url) == null && !mFailed.contains(url))
-        return false;
+      final byte[] ia = mIntensity.get(tileUrl(older, t));
+      final byte[] ib = mIntensity.get(tileUrl(newest, t));
+      if (ia == null || ib == null)
+        return; // Wait until every visible tile of both frames is in.
+      keys.add(new int[] {t.z, t.x, t.y});
+      a.add(ia);
+      b.add(ib);
+      inputs.append('|').append(t.id());
     }
-    return true;
+    final String id = inputs.toString();
+    if (id.equals(mFlowInputs))
+      return;
+    mFlowInputs = id;
+    mFlowRunning = true;
+    final long generation = mGeneration;
+    final double dt = Math.max(60, newest.time - older.time);
+    mHost.executor().execute(() -> {
+      final RadarFlow flow = RadarFlow.compute(keys, a, b, dt);
+      mHost.post(() -> {
+        mFlowRunning = false;
+        if (generation != mGeneration)
+          return;
+        mFlow = flow;
+        mMeshFlow.clear();
+        mHost.invalidate();
+      });
+    });
   }
 
-  private void advanceFrame()
-  {
-    if (mFrames.isEmpty())
-      return;
-    final long now = SystemClock.uptimeMillis();
-    final boolean isLast = mFrameIndex == mFrames.size() - 1;
-    if (now - mFrameStartedMs < (isLast ? LAST_FRAME_HOLD_MS : FRAME_MS))
-      return;
-    // Step to the next frame whose tiles are all loaded, wrapping around; stay put if none is.
-    for (int step = 1; step <= mFrames.size(); ++step)
-    {
-      final int next = (mFrameIndex + step) % mFrames.size();
-      if (isFrameReady(next))
-      {
-        mFrameIndex = next;
-        mFrameStartedMs = now;
-        return;
-      }
-    }
-  }
+  // ---------------------------------------------------------------------------------------------------------------
+  // Drawing
 
   @Override
   void draw(@NonNull Canvas canvas, @NonNull MapViewport viewport)
   {
-    if (mFrames.isEmpty())
-      return;
-    final Frame frame = mFrames.get(Math.min(mFrameIndex, mFrames.size() - 1));
-    for (TileKey t : mVisible)
+    if (mPlaying)
     {
-      final Bitmap bmp = mTiles.get(tileUrl(frame, t));
-      if (bmp == null)
-        continue;
-      final int n = 1 << t.z;
-      final double left = t.x * 360.0 / n - 180;
-      final double right = (t.x + 1) * 360.0 / n - 180;
-      final double top = 180 - t.y * 360.0 / n;
-      final double bottom = 180 - (t.y + 1) * 360.0 / n;
-      mDst[0] = (float) viewport.toPixelX(left, top);
-      mDst[1] = (float) viewport.toPixelY(left, top);
-      mDst[2] = (float) viewport.toPixelX(right, top);
-      mDst[3] = (float) viewport.toPixelY(right, top);
-      mDst[4] = (float) viewport.toPixelX(left, bottom);
-      mDst[5] = (float) viewport.toPixelY(left, bottom);
-      mMatrix.setPolyToPoly(mSrc, 0, mDst, 0, 3);
-      mMatrix.preScale(TILE_SIZE / (float) bmp.getWidth(), TILE_SIZE / (float) bmp.getHeight());
-      canvas.drawBitmap(bmp, mMatrix, mTilePaint);
+      final long now = SystemClock.uptimeMillis();
+      mOffsetMinutes += (now - mLastPlayTickMs) / 1000.0 * PLAY_MINUTES_PER_SECOND;
+      mLastPlayTickMs = now;
+      if (mOffsetMinutes > RANGE_MINUTES)
+        mOffsetMinutes = -RANGE_MINUTES;
+      syncSeek();
+      updateLabel();
+      mHost.postInvalidateOnAnimation();
     }
-    drawBadge(canvas, frame);
+    if (mFrames.isEmpty() || mVisible.isEmpty())
+      return;
+
+    final long t = selectedTime();
+    final Frame first = mFrames.get(0);
+    final Frame last = mFrames.get(mFrames.size() - 1);
+    Frame a = null;
+    Frame b = null;
+    if (t >= last.time)
+      a = last;
+    else if (t <= first.time)
+      a = first;
+    else
+    {
+      for (int i = 0; i + 1 < mFrames.size(); ++i)
+      {
+        if (mFrames.get(i).time <= t && t < mFrames.get(i + 1).time)
+        {
+          a = mFrames.get(i);
+          b = mFrames.get(i + 1);
+          break;
+        }
+      }
+      if (a == null)
+        a = last;
+    }
+
+    // Forecasts fade as they get further out, as a reminder they're estimates.
+    final double lead = Math.max(0, t - last.time) / 60.0;
+    final int alpha = (int) Math.round(OPACITY * (1 - 0.45 * Math.min(1, lead / RANGE_MINUTES)));
+    mLayerPaint.setAlpha(alpha);
+    canvas.saveLayer(0, 0, canvas.getWidth(), canvas.getHeight(), mLayerPaint);
+    if (b == null)
+    {
+      mPaintA.setAlpha(255);
+      for (TileKey key : mVisible)
+        drawTile(canvas, viewport, a, key, t - a.time, mPaintA);
+    }
+    else
+    {
+      final float f = (float) (t - a.time) / (b.time - a.time);
+      for (TileKey key : mVisible)
+      {
+        final boolean hasA = mTiles.get(tileUrl(a, key)) != null;
+        final boolean hasB = mTiles.get(tileUrl(b, key)) != null;
+        // Linear blend: A * (1 - f) + B * f, with B added on top. A missing frame falls back to the other.
+        mPaintA.setAlpha(hasB ? Math.round(255 * (1 - f)) : 255);
+        mPaintB.setAlpha(hasA ? Math.round(255 * f) : 255);
+        if (hasA)
+          drawTile(canvas, viewport, a, key, t - a.time, mPaintA);
+        if (hasB)
+          drawTile(canvas, viewport, b, key, t - b.time, mPaintB);
+      }
+    }
+    canvas.restore();
   }
 
-  private void drawBadge(@NonNull Canvas canvas, @NonNull Frame frame)
+  /** Draws one tile of a frame, moved along the motion field by dtSeconds. */
+  private void drawTile(@NonNull Canvas canvas, @NonNull MapViewport viewport, @NonNull Frame frame,
+                        @NonNull TileKey key, long dtSeconds, @NonNull Paint paint)
   {
-    final long minutesAgo = Math.max(0, (System.currentTimeMillis() / 1000 - frame.time) / 60);
-    final String time = mTimeFormat.format(new Date(frame.time * 1000));
-    final String text = mHost.getContext().getString(R.string.live_radar_time, time)
-                      + (minutesAgo > 0 ? "  (" + minutesAgo + " min ago)" : "");
-    final float cx = canvas.getWidth() / 2f;
-    final float top = mHost.getTopInset() + 8 * mDensity;
-    final float halfW = mBadgeText.measureText(text) / 2 + 10 * mDensity;
-    final float height = 24 * mDensity;
-    mBadgeRect.set(cx - halfW, top, cx + halfW, top + height);
-    canvas.drawRoundRect(mBadgeRect, height / 2, height / 2, mBadge);
-    canvas.drawText(text, cx, top + height / 2 - (mBadgeText.ascent() + mBadgeText.descent()) / 2, mBadgeText);
-    // Progress dots: which frame of the loop is showing.
-    final int count = mFrames.size();
-    final float dotGap = 6 * mDensity;
-    final float startX = cx - (count - 1) * dotGap / 2;
-    final float dotY = top + height + 6 * mDensity;
-    for (int i = 0; i < count; ++i)
+    final Bitmap bmp = mTiles.get(tileUrl(frame, key));
+    if (bmp == null)
+      return;
+    final int n = 1 << key.z;
+    final double span = 360.0 / n;
+    final double left = key.x * span - 180;
+    final double top = 180 - key.y * span;
+    final float[] flow = meshFlow(key, left, top, span);
+    int k = 0;
+    for (int j = 0; j <= MESH; ++j)
     {
-      mBadge.setAlpha(i == mFrameIndex ? 230 : 110);
-      canvas.drawCircle(startX + i * dotGap, dotY, (i == mFrameIndex ? 2.5f : 1.8f) * mDensity, mBadge);
+      for (int i = 0; i <= MESH; ++i)
+      {
+        final int v = j * (MESH + 1) + i;
+        final double mx = left + span * i / MESH + flow[2 * v] * dtSeconds;
+        final double my = top - span * j / MESH + flow[2 * v + 1] * dtSeconds;
+        mVerts[k++] = (float) viewport.toPixelX(mx, my);
+        mVerts[k++] = (float) viewport.toPixelY(mx, my);
+      }
     }
-    mBadge.setAlpha(200);
+    // drawBitmapMesh spreads the bitmap evenly over the vertex grid, so screen positions are all it needs.
+    canvas.drawBitmapMesh(bmp, MESH, MESH, mVerts, 0, null, 0, paint);
+  }
+
+  /** Motion (mercator units per second) at each mesh vertex of a tile, cached per motion field. */
+  @NonNull
+  private float[] meshFlow(@NonNull TileKey key, double left, double top, double span)
+  {
+    final String id = key.id();
+    float[] flow = mMeshFlow.get(id);
+    if (flow != null)
+      return flow;
+    flow = new float[(MESH + 1) * (MESH + 1) * 2];
+    if (!mFlow.isEmpty())
+    {
+      for (int j = 0; j <= MESH; ++j)
+      {
+        for (int i = 0; i <= MESH; ++i)
+        {
+          final int v = j * (MESH + 1) + i;
+          mFlow.velocityAt(left + span * i / MESH, top - span * j / MESH, mTmp);
+          flow[2 * v] = (float) mTmp[0];
+          flow[2 * v + 1] = (float) mTmp[1];
+        }
+      }
+    }
+    mMeshFlow.put(id, flow);
+    return flow;
   }
 }

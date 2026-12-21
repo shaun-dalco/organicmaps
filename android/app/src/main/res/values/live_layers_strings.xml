@@ -9,6 +9,16 @@
   <string name="live_transit_key_hint">API key</string>
   <string name="live_transit_key_invalid">That key was rejected by Transport Victoria. Tap the layer to enter it again.</string>
   <string name="live_radar_time">Rain %1$s</string>
+  <string name="live_radar_play">Play radar loop</string>
+  <string name="live_radar_pause">Pause radar loop</string>
+  <string name="live_radar_now">Now</string>
+  <string name="live_radar_now_label">Now · %1$s</string>
+  <string name="live_radar_past_label">%1$d min ago · %2$s</string>
+  <string name="live_radar_forecast_label">Forecast +%1$d min · %2$s</string>
+  <string name="live_radar_past_end">−%1$d h</string>
+  <string name="live_radar_forecast_end">+%1$d h</string>
+  <string name="live_info_loading">Loading timetable…</string>
+  <string name="live_info_no_timetable">No timetable for this trip yet. It may be a special service, or the weekly timetable file hasn\'t been published.</string>
   <string name="live_radar_source">Radar: RainViewer</string>
   <string name="live_planes_source">Planes: adsb.lol</string>
   <string name="live_layers_3d_hint">Live layers are hidden in 3D view</string>

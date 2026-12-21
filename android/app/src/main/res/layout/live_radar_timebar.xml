@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rain radar time slider: now in the middle, past to the left, forecast to the right. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:app="http://schemas.android.com/apk/res-auto"
+  android:id="@+id/live_radar_timebar"
+  android:layout_width="match_parent"
+  android:layout_height="wrap_content"
+  android:layout_marginStart="12dp"
+  android:layout_marginTop="8dp"
+  android:layout_marginEnd="12dp"
+  android:background="@drawable/bg_live_timebar"
+  android:clickable="true"
+  android:elevation="6dp"
+  android:focusable="true"
+  android:gravity="center_vertical"
+  android:orientation="horizontal"
+  android:paddingStart="4dp"
+  android:paddingTop="4dp"
+  android:paddingEnd="12dp"
+  android:paddingBottom="6dp"
+  android:visibility="gone">
+
+  <ImageButton
+    android:id="@+id/live_radar_play"
+    android:layout_width="44dp"
+    android:layout_height="44dp"
+    android:background="?attr/selectableItemBackgroundBorderless"
+    android:contentDescription="@string/live_radar_play"
+    android:src="@android:drawable/ic_media_play"
+    app:tint="?android:textColorPrimary" />
+
+  <LinearLayout
+    android:layout_width="0dp"
+    android:layout_height="wrap_content"
+    android:layout_weight="1"
+    android:orientation="vertical">
+
+    <TextView
+      android:id="@+id/live_radar_label"
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:gravity="center"
+      android:textColor="?android:textColorPrimary"
+      android:textSize="14sp"
+      android:textStyle="bold" />
+
+    <SeekBar
+      android:id="@+id/live_radar_seek"
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:paddingTop="6dp"
+      android:paddingBottom="6dp" />
+
+    <RelativeLayout
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:paddingStart="16dp"
+      android:paddingEnd="16dp">
+
+      <TextView
+        android:id="@+id/live_radar_min"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentStart="true"
+        android:textColor="?android:textColorSecondary"
+        android:textSize="11sp" />
+
+      <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_centerHorizontal="true"
+        android:text="@string/live_radar_now"
+        android:textColor="?android:textColorSecondary"
+        android:textSize="11sp" />
+
+      <TextView
+        android:id="@+id/live_radar_max"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentEnd="true"
+        android:textColor="?android:textColorSecondary"
+        android:textSize="11sp" />
+    </RelativeLayout>
+  </LinearLayout>
+</LinearLayout>

@@ -1,6 +1,7 @@
 package app.organicmaps.live;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +18,12 @@ final class GtfsRealtime
     String label = "";
     String tripId = "";
     String routeId = "";
+    /** Service day, YYYYMMDD. */
+    String startDate = "";
+    /** -1 if unknown. */
+    int currentStopSequence = -1;
+    /** 0 incoming at, 1 stopped at, 2 in transit to; -1 if unknown. */
+    int currentStatus = -1;
     double lat = Double.NaN;
     double lon = Double.NaN;
     float bearing = Float.NaN;
@@ -24,7 +31,122 @@ final class GtfsRealtime
     long timestamp;
   }
 
+  /** Predicted arrival/departure at one stop of a trip. */
+  static final class StopUpdate
+  {
+    int stopSequence = -1;
+    String stopId = "";
+    /** Seconds late (negative: early); Integer.MIN_VALUE if not given. */
+    int arrivalDelay = Integer.MIN_VALUE;
+    int departureDelay = Integer.MIN_VALUE;
+    /** Epoch seconds, 0 if not given. */
+    long arrivalTime;
+    long departureTime;
+    /** 1 skipped, 2 no data. */
+    int scheduleRelationship;
+  }
+
   private GtfsRealtime() {}
+
+  /** Returns the stop updates of one trip from a TripUpdates feed, or null if the trip is not in it. */
+  @Nullable
+  static List<StopUpdate> parseTripUpdate(@NonNull byte[] data, @NonNull String tripId) throws IOException
+  {
+    final Reader feed = new Reader(data, 0, data.length);
+    while (feed.hasMore())
+    {
+      final int tag = feed.readTag();
+      if (tag >>> 3 != 2 || (tag & 7) != 2)
+      {
+        feed.skip(tag);
+        continue;
+      }
+      final Reader entity = feed.readMessage();
+      while (entity.hasMore())
+      {
+        final int et = entity.readTag();
+        if (et >>> 3 != 3 || (et & 7) != 2) // FeedEntity.trip_update
+        {
+          entity.skip(et);
+          continue;
+        }
+        final Reader tu = entity.readMessage();
+        String id = null;
+        final List<StopUpdate> updates = new ArrayList<>();
+        while (tu.hasMore())
+        {
+          final int t = tu.readTag();
+          if (t >>> 3 == 1 && (t & 7) == 2)
+          {
+            final Reader trip = tu.readMessage();
+            while (trip.hasMore())
+            {
+              final int tt = trip.readTag();
+              if (tt >>> 3 == 1 && (tt & 7) == 2)
+                id = trip.readString();
+              else
+                trip.skip(tt);
+            }
+            if (!tripId.equals(id))
+              break;
+          }
+          else if (t >>> 3 == 2 && (t & 7) == 2)
+            updates.add(parseStopUpdate(tu.readMessage()));
+          else
+            tu.skip(t);
+        }
+        if (tripId.equals(id))
+          return updates;
+      }
+    }
+    return null;
+  }
+
+  @NonNull
+  private static StopUpdate parseStopUpdate(@NonNull Reader r) throws IOException
+  {
+    final StopUpdate u = new StopUpdate();
+    while (r.hasMore())
+    {
+      final int t = r.readTag();
+      final int field = t >>> 3;
+      if (field == 1 && (t & 7) == 0)
+        u.stopSequence = (int) r.readVarint();
+      else if ((field == 2 || field == 3) && (t & 7) == 2)
+      {
+        final Reader ev = r.readMessage();
+        int delay = Integer.MIN_VALUE;
+        long time = 0;
+        while (ev.hasMore())
+        {
+          final int et = ev.readTag();
+          if (et >>> 3 == 1 && (et & 7) == 0)
+            delay = (int) ev.readVarint(); // int32: negatives arrive as 64-bit two's complement
+          else if (et >>> 3 == 2 && (et & 7) == 0)
+            time = ev.readVarint();
+          else
+            ev.skip(et);
+        }
+        if (field == 2)
+        {
+          u.arrivalDelay = delay;
+          u.arrivalTime = time;
+        }
+        else
+        {
+          u.departureDelay = delay;
+          u.departureTime = time;
+        }
+      }
+      else if (field == 4 && (t & 7) == 2)
+        u.stopId = r.readString();
+      else if (field == 5 && (t & 7) == 0)
+        u.scheduleRelationship = (int) r.readVarint();
+      else
+        r.skip(t);
+    }
+    return u;
+  }
 
   @NonNull
   static List<Vehicle> parseVehicles(@NonNull byte[] data) throws IOException
@@ -80,6 +202,8 @@ final class GtfsRealtime
             v.tripId = trip.readString();
           else if (t >>> 3 == 5 && (t & 7) == 2)
             v.routeId = trip.readString();
+          else if (t >>> 3 == 3 && (t & 7) == 2)
+            v.startDate = trip.readString();
           else
             trip.skip(t);
         }
@@ -107,6 +231,20 @@ final class GtfsRealtime
           else
             pos.skip(t);
         }
+      }
+      case 3 -> // current_stop_sequence
+      {
+        if ((tag & 7) == 0)
+          v.currentStopSequence = (int) r.readVarint();
+        else
+          r.skip(tag);
+      }
+      case 4 -> // current_status
+      {
+        if ((tag & 7) == 0)
+          v.currentStatus = (int) r.readVarint();
+        else
+          r.skip(tag);
       }
       case 5 -> // timestamp
       {

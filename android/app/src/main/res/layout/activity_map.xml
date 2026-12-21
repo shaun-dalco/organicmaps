@@ -21,6 +21,8 @@
       android:layout_width="match_parent"
       android:layout_height="match_parent" />
 
+    <include layout="@layout/live_radar_timebar" />
+
     <include
       android:id="@+id/onmap_downloader"
       layout="@layout/onmap_downloader"
@@ -53,6 +55,7 @@
       android:paddingBottom="@dimen/margin_base"
       android:visibility="invisible" />
   </RelativeLayout>
+  <include layout="@layout/live_info_sheet" />
   <androidx.fragment.app.FragmentContainerView
     android:id="@+id/search_container_fragment"
     android:layout_width="match_parent"
