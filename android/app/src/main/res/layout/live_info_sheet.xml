@@ -10,6 +10,8 @@
   android:elevation="12dp"
   android:focusable="true"
   android:orientation="vertical"
+  android:visibility="gone"
+  app:behavior_peekHeight="0dp"
   app:behavior_fitToContents="false"
   app:behavior_halfExpandedRatio="0.45"
   app:behavior_hideable="true"

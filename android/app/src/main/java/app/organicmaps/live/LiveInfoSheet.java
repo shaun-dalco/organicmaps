@@ -95,6 +95,8 @@ final class LiveInfoSheet
       @Override
       public void onStateChanged(@NonNull View sheet, int state)
       {
+        if (state == BottomSheetBehavior.STATE_HIDDEN)
+          sheet.setVisibility(View.GONE);
         if (state == BottomSheetBehavior.STATE_HIDDEN && mListener != null)
         {
           final Listener l = mListener;
