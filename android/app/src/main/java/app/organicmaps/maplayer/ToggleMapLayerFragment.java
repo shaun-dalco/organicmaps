@@ -2,13 +2,14 @@ package app.organicmaps.maplayer;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
-import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import app.organicmaps.MwmApplication;
 import app.organicmaps.R;
@@ -19,7 +20,6 @@ import app.organicmaps.sdk.util.SharedPropertiesUtils;
 import app.organicmaps.util.ThemeSwitcher;
 import app.organicmaps.util.Utils;
 import app.organicmaps.util.bottomsheet.MenuBottomSheetFragment;
-import app.organicmaps.widget.recycler.SpanningLinearLayoutManager;
 import com.google.android.material.button.MaterialButton;
 import java.util.ArrayList;
 import java.util.List;
@@ -50,10 +50,42 @@ public class ToggleMapLayerFragment extends Fragment
   private void initRecycler(@NonNull View root)
   {
     RecyclerView recycler = root.findViewById(R.id.recycler);
-    RecyclerView.LayoutManager layoutManager =
-        new SpanningLinearLayoutManager(requireContext(), LinearLayoutManager.HORIZONTAL, false);
+    final List<LayerBottomSheetItem> items = getLayersItems();
+    // With the live layers there are too many buttons for one row, so wrap them into two even rows.
+    final int columns = items.size() > 6 ? (items.size() + 1) / 2 : items.size();
+    RecyclerView.LayoutManager layoutManager = new GridLayoutManager(requireContext(), columns) {
+      @Override
+      public RecyclerView.LayoutParams generateDefaultLayoutParams()
+      {
+        return fillCell(super.generateDefaultLayoutParams());
+      }
+
+      @Override
+      public RecyclerView.LayoutParams generateLayoutParams(Context c, AttributeSet attrs)
+      {
+        return fillCell(super.generateLayoutParams(c, attrs));
+      }
+
+      @Override
+      public RecyclerView.LayoutParams generateLayoutParams(ViewGroup.LayoutParams lp)
+      {
+        return fillCell(super.generateLayoutParams(lp));
+      }
+
+      private RecyclerView.LayoutParams fillCell(RecyclerView.LayoutParams lp)
+      {
+        lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+        return lp;
+      }
+
+      @Override
+      public boolean canScrollVertically()
+      {
+        return false;
+      }
+    };
     recycler.setLayoutManager(layoutManager);
-    mAdapter = new LayersAdapter(getLayersItems());
+    mAdapter = new LayersAdapter(items);
     recycler.setAdapter(mAdapter);
     recycler.setNestedScrollingEnabled(false);
   }
