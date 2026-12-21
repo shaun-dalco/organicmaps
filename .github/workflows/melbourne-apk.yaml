@@ -1,0 +1,68 @@
+# Builds the Melbourne layers APK (arm64 WebDebug) for sideloading.
+name: Melbourne APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [melbourne]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'iphone/**'
+      - 'qt/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_HOME: /usr/lib/jvm/temurin-21-jdk-amd64
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ninja-build
+
+      - name: Checkout sources
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 200  # versioning script needs recent history
+
+      - name: Set up Gradle
+        uses: ./.github/actions/setup-gradle
+        with:
+          cache-read-only: 'false'
+
+      - name: Checkout submodules
+        run: git submodule update --depth 1 --init --recursive --jobs=$(($(nproc) * 20))
+
+      - name: Configure ccache
+        uses: hendrikmuhs/ccache-action@v1.2.24
+        with:
+          key: melbourne-webdebug-arm64
+          max-size: 3G
+
+      - name: Compile
+        working-directory: android
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: ./gradlew -Parm64 assembleWebDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: melbourne-apk
+          path: android/app/build/outputs/apk/**/OrganicMaps-*.apk
+          if-no-files-found: error
+          retention-days: 30
