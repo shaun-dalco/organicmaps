@@ -105,10 +105,19 @@ def add_feed(db, zf, route_types, state):
     for r in rows(zf, "trips.txt"):
         if r["route_id"] in routes:
             trips[r["trip_id"]] = (r["route_id"], r.get("trip_headsign", ""), r.get("shape_id", ""))
+    # Timing points that aren't passenger stops (e.g. Translink's "Southport turnback", "GCN relief point").
+    timing_points = set()
+    if route_types is not None:
+        for r in rows(zf, "stops.txt"):
+            name = r["stop_name"].lower()
+            if not r.get("platform_code") and ("turnback" in name or "relief point" in name):
+                timing_points.add(r["stop_id"])
     # stop_times is usually sorted by trip, but don't rely on it.
     per_trip = {}
     for r in rows(zf, "stop_times.txt"):
-        if r["trip_id"] not in trips:
+        if r["trip_id"] not in trips or r["stop_id"] in timing_points:
+            continue
+        if r.get("pickup_type") == "1" and r.get("drop_off_type") == "1":
             continue
         per_trip.setdefault(r["trip_id"], []).append(
             (int(r["stop_sequence"]), r["stop_id"],

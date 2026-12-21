@@ -65,7 +65,9 @@ final class LiveInfoSheet
   private final StopsAdapter mAdapter = new StopsAdapter();
   @Nullable
   private Listener mListener;
-  private boolean mScrolledToCurrent;
+  /** Row the list was last scrolled to, so it follows the vehicle until the user scrolls it themselves. */
+  private int mScrolledIndex = -1;
+  private boolean mUserScrolled;
 
   @Nullable
   static LiveInfoSheet find(@NonNull View anyView)
@@ -88,6 +90,14 @@ final class LiveInfoSheet
     mStops = root.findViewById(R.id.live_info_stops);
     mStops.setLayoutManager(new LinearLayoutManager(root.getContext()));
     mStops.setAdapter(mAdapter);
+    mStops.addOnScrollListener(new RecyclerView.OnScrollListener() {
+      @Override
+      public void onScrollStateChanged(@NonNull RecyclerView view, int state)
+      {
+        if (state == RecyclerView.SCROLL_STATE_DRAGGING)
+          mUserScrolled = true;
+      }
+    });
     root.findViewById(R.id.live_info_close).setOnClickListener(v -> hide());
     mBehavior.setHideable(true);
     mBehavior.setState(BottomSheetBehavior.STATE_HIDDEN);
@@ -121,7 +131,8 @@ final class LiveInfoSheet
     if (mListener != null && mListener != listener)
       mListener.onSheetClosed();
     mListener = listener;
-    mScrolledToCurrent = false;
+    mScrolledIndex = -1;
+    mUserScrolled = false;
     mPlaneScroll.setVisibility(stops ? View.GONE : View.VISIBLE);
     mStops.setVisibility(stops ? View.VISIBLE : View.GONE);
     mPhoto.setVisibility(View.GONE);
@@ -159,14 +170,17 @@ final class LiveInfoSheet
   {
     mAdapter.mColor = color;
     mAdapter.setRows(rows);
-    if (!mScrolledToCurrent)
+    if (!mUserScrolled)
     {
       for (int i = 0; i < rows.size(); ++i)
       {
         if (rows.get(i).current)
         {
-          ((LinearLayoutManager) mStops.getLayoutManager()).scrollToPositionWithOffset(Math.max(0, i - 1), 0);
-          mScrolledToCurrent = true;
+          if (i != mScrolledIndex)
+          {
+            ((LinearLayoutManager) mStops.getLayoutManager()).scrollToPositionWithOffset(Math.max(0, i - 1), 0);
+            mScrolledIndex = i;
+          }
           break;
         }
       }

@@ -737,7 +737,9 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
       sub.add(delayText(delay, true));
     if (t != null)
     {
-      if (!train && !t.label.isEmpty())
+      if (queensland && !t.label.isEmpty())
+        sub.add((train ? "Unit " : "Tram ") + t.label);
+      else if (!train && !t.label.isEmpty())
         sub.add(t.label + " class #" + t.vehicleId);
       if (t.timestamp > 0)
         sub.add(String.format(Locale.US, "GPS %ds ago", Math.max(0, System.currentTimeMillis() / 1000 - t.timestamp)));
@@ -854,10 +856,12 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
       r.past = i < nextIndex;
       r.current = i == nextIndex;
       final Integer d = delays[i];
-      if (!r.past && d != null && Math.abs(d) >= 60)
+      // Compare whole displayed minutes, so the label always matches the two times shown.
+      final long shownDelay = d == null ? 0 : estimates[i] / 60 - scheduled / 60;
+      if (!r.past && d != null && shownDelay != 0)
       {
         r.time = fmt.format(new Date(estimates[i] * 1000));
-        r.delay = delayText(d, false) + " (" + fmt.format(new Date(scheduled * 1000)) + ")";
+        r.delay = delayText((int) shownDelay * 60, false) + " (" + fmt.format(new Date(scheduled * 1000)) + ")";
         r.delayColor = d > 0 ? Color.rgb(0xD3, 0x2F, 0x2F) : Color.rgb(0x19, 0x76, 0xD2);
       }
       else
