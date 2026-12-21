@@ -86,6 +86,11 @@ line|z10-[highway=motorway],
 line|z10-[highway=motorway_link],
 line|z10-[highway=trunk_link],
 {color: @primary0; opacity: 0.95;}
+/* Australian arterials are mostly tagged trunk: keep them paler than motorways. */
+line|z6-9[highway=trunk],
+{color: @trunk_road0;}
+line|z10-[highway=trunk],
+{color: @trunk_road1;}
 line|z13-14[highway=trunk],
 line|z13-14[highway=motorway],
 line|z14-15[highway=motorway_link],

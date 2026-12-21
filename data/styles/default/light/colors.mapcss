@@ -106,9 +106,11 @@
 
 @trunk0: #F5B53D;
 @trunk1: #F7BE4C;
-@primary0: #FFF1C4;
-@primary1: #FFF4D0;
-@primary2: #FFF7DC;
+@trunk_road0: #FADB8A;
+@trunk_road1: #FBE19C;
+@primary0: #FCEBBC;
+@primary1: #FDEEC6;
+@primary2: #FEF1CF;
 @secondary0: #FFFFFF;
 @secondary1: #FFFFFF;
 @tertiary: #FFFFFF;

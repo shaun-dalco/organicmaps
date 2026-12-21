@@ -106,6 +106,8 @@
 
 @trunk0: #A3762C;
 @trunk1: #AD7F34;
+@trunk_road0: #7C6642;
+@trunk_road1: #836C47;
 @primary0: #55504A;
 @primary1: #524E48;
 @primary2: #4F4B46;
