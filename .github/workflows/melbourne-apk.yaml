@@ -17,6 +17,9 @@ concurrency:
 env:
   JAVA_HOME: /usr/lib/jvm/temurin-21-jdk-amd64
 
+permissions:
+  contents: write  # publish the APK to the "latest" release
+
 jobs:
   build:
     name: Build APK
@@ -66,3 +69,18 @@ jobs:
           path: android/app/build/outputs/apk/**/OrganicMaps-*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish to the "latest" release
+        if: github.ref == 'refs/heads/melbourne'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(find android/app/build/outputs/apk -name 'OrganicMaps-*.apk' | head -1)
+          cp "$apk" OrganicMaps-Melbourne.apk
+          notes="Built from ${GITHUB_SHA::7} on $(date -u '+%Y-%m-%d %H:%M UTC')."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest OrganicMaps-Melbourne.apk --clobber
+            gh release edit latest --notes "$notes"
+          else
+            gh release create latest OrganicMaps-Melbourne.apk --title "Melbourne layers APK" --notes "$notes" --latest
+          fi
