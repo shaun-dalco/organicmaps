@@ -240,14 +240,39 @@ final class RadarLayer extends LiveLayer
     }
     if (show)
     {
-      final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) mTimeBar.getLayoutParams();
-      lp.topMargin = mHost.getTopInset() + (int) (8 * mHost.getResources().getDisplayMetrics().density);
-      mTimeBar.setLayoutParams(lp);
+      placeTimeBar();
+      // The map buttons may not be laid out yet; place it again once they are.
+      mTimeBar.post(this::placeTimeBar);
       syncSeek();
       setPlaying(false);
       updateLabel();
     }
     mTimeBar.setVisibility(show ? View.VISIBLE : View.GONE);
+  }
+
+  /** Puts the time bar below the top-left map buttons (the layers button), so they stay tappable. */
+  private void placeTimeBar()
+  {
+    if (mTimeBar == null)
+      return;
+    final int gap = (int) (8 * mHost.getResources().getDisplayMetrics().density);
+    int top = mHost.getTopInset() + gap;
+    final View parent = (View) mTimeBar.getParent();
+    final View layers = mHost.getRootView().findViewById(R.id.layers_button);
+    if (parent != null && layers != null && layers.isShown() && layers.getHeight() > 0)
+    {
+      final int[] p = new int[2];
+      final int[] b = new int[2];
+      parent.getLocationInWindow(p);
+      layers.getLocationInWindow(b);
+      top = Math.max(top, b[1] - p[1] + layers.getHeight() + gap);
+    }
+    final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) mTimeBar.getLayoutParams();
+    if (lp.topMargin != top)
+    {
+      lp.topMargin = top;
+      mTimeBar.setLayoutParams(lp);
+    }
   }
 
   private void setPlaying(boolean playing)
