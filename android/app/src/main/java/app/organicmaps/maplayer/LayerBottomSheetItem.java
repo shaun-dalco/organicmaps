@@ -68,6 +68,18 @@ public class LayerBottomSheetItem
       drawableResId = R.drawable.ic_layers_satellite;
       buttonTextResource = R.string.button_layer_satellite;
       break;
+    case RAIN_RADAR:
+      drawableResId = R.drawable.ic_layers_rain_radar;
+      buttonTextResource = R.string.button_layer_rain_radar;
+      break;
+    case LIVE_TRANSIT:
+      drawableResId = R.drawable.ic_layers_live_transit;
+      buttonTextResource = R.string.button_layer_live_transit;
+      break;
+    case PLANES:
+      drawableResId = R.drawable.ic_layers_planes;
+      buttonTextResource = R.string.button_layer_planes;
+      break;
     }
     return new LayerBottomSheetItem(drawableResId, buttonTextResource, mode, layerItemClickListener);
   }

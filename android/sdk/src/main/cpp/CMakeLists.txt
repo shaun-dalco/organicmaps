@@ -62,6 +62,7 @@ set(SRC
   app/organicmaps/sdk/LocationState.cpp
   app/organicmaps/sdk/Map.cpp
   app/organicmaps/sdk/MapManager.cpp
+  app/organicmaps/sdk/overlay/MapViewport.cpp
   app/organicmaps/sdk/settings/UnitLocale.cpp
   app/organicmaps/sdk/settings/MapLanguageCode.cpp
   app/organicmaps/sdk/sound/tts.cpp

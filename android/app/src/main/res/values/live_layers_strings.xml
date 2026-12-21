@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live overlay layers (Melbourne fork). Not part of the generated translations. -->
+<resources>
+  <string name="button_layer_rain_radar">Rain radar</string>
+  <string name="button_layer_live_transit">Trains &amp; trams</string>
+  <string name="button_layer_planes">Planes</string>
+  <string name="live_transit_key_title">Transport Victoria API key</string>
+  <string name="live_transit_key_message">Paste the API key from your Transport Victoria Open Data account. It is only stored on this phone.</string>
+  <string name="live_transit_key_hint">API key</string>
+  <string name="live_transit_key_invalid">That key was rejected by Transport Victoria. Tap the layer to enter it again.</string>
+  <string name="live_radar_time">Rain %1$s</string>
+  <string name="live_radar_source">Radar: RainViewer</string>
+  <string name="live_planes_source">Planes: adsb.lol</string>
+  <string name="live_layers_3d_hint">Live layers are hidden in 3D view</string>
+</resources>

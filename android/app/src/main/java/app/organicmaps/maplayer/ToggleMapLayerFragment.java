@@ -12,7 +12,9 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import app.organicmaps.MwmApplication;
 import app.organicmaps.R;
+import app.organicmaps.live.TransportKeyDialog;
 import app.organicmaps.sdk.maplayer.Mode;
+import app.organicmaps.sdk.overlay.LiveLayers;
 import app.organicmaps.sdk.util.SharedPropertiesUtils;
 import app.organicmaps.util.ThemeSwitcher;
 import app.organicmaps.util.Utils;
@@ -71,6 +73,11 @@ public class ToggleMapLayerFragment extends Fragment
   {
     Mode mode = item.getMode();
     Context context = v.getContext();
+    if (mode == Mode.LIVE_TRANSIT && !mode.isEnabled(context) && LiveLayers.getTransportVicKey(context) == null)
+    {
+      TransportKeyDialog.show(context, () -> onItemClick(v, item));
+      return;
+    }
     SharedPropertiesUtils.setLayerMarkerShownForLayerMode(mode);
     mode.setEnabled(context, !mode.isEnabled(context));
     // TODO: dirty hack :(

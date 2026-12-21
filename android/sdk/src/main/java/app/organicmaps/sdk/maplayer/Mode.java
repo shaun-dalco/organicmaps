@@ -8,6 +8,7 @@ import app.organicmaps.sdk.R;
 import app.organicmaps.sdk.maplayer.isolines.IsolinesManager;
 import app.organicmaps.sdk.maplayer.subway.SubwayManager;
 import app.organicmaps.sdk.maplayer.traffic.TrafficManager;
+import app.organicmaps.sdk.overlay.LiveLayers;
 
 public enum Mode
 {
@@ -114,6 +115,48 @@ public enum Mode
       // Keep the configured URL / cache size / area opacity; only flip the on/off flag. The layer sheet hides
       // Satellite until a server URL is configured (see LayersUtils).
       Framework.nativeSetBackgroundTilesEnabled(isEnabled);
+    }
+  },
+
+  RAIN_RADAR {
+    @Override
+    public boolean isEnabled(@NonNull Context context)
+    {
+      return LiveLayers.isEnabled(context, LiveLayers.Layer.RAIN_RADAR);
+    }
+
+    @Override
+    public void setEnabled(@NonNull Context context, boolean isEnabled)
+    {
+      LiveLayers.setEnabled(context, LiveLayers.Layer.RAIN_RADAR, isEnabled);
+    }
+  },
+
+  LIVE_TRANSIT {
+    @Override
+    public boolean isEnabled(@NonNull Context context)
+    {
+      return LiveLayers.isEnabled(context, LiveLayers.Layer.TRANSIT);
+    }
+
+    @Override
+    public void setEnabled(@NonNull Context context, boolean isEnabled)
+    {
+      LiveLayers.setEnabled(context, LiveLayers.Layer.TRANSIT, isEnabled);
+    }
+  },
+
+  PLANES {
+    @Override
+    public boolean isEnabled(@NonNull Context context)
+    {
+      return LiveLayers.isEnabled(context, LiveLayers.Layer.PLANES);
+    }
+
+    @Override
+    public void setEnabled(@NonNull Context context, boolean isEnabled)
+    {
+      LiveLayers.setEnabled(context, LiveLayers.Layer.PLANES, isEnabled);
     }
   };
 
