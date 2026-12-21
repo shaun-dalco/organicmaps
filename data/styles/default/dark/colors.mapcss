@@ -104,11 +104,11 @@
 /* 5.ROADS */
 /* 5.1 All roads */
 
-@trunk0: #8A6A2E;
-@trunk1: #96733A;
-@primary0: #6E6248;
-@primary1: #6A604C;
-@primary2: #655D4E;
+@trunk0: #A3762C;
+@trunk1: #AD7F34;
+@primary0: #55504A;
+@primary1: #524E48;
+@primary2: #4F4B46;
 @secondary0: #45484D;
 @secondary1: #45484D;
 @tertiary: #3E4146;

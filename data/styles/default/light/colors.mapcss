@@ -104,11 +104,11 @@
 /* 5.ROADS */
 /* 5.1 All roads */
 
-@trunk0: #F8C95B;
-@trunk1: #FAD26E;
-@primary0: #FCE08E;
-@primary1: #FDE7A6;
-@primary2: #FEEEBE;
+@trunk0: #F5B53D;
+@trunk1: #F7BE4C;
+@primary0: #FFF1C4;
+@primary1: #FFF4D0;
+@primary2: #FFF7DC;
 @secondary0: #FFFFFF;
 @secondary1: #FFFFFF;
 @tertiary: #FFFFFF;
@@ -129,9 +129,9 @@
 
 /* 5.3 Tunnels */
 
-@trunk_tunnel: #FBE3A8;
+@trunk_tunnel: #F9D79A;
 @trunk_tunnel_casing: #C2B48A;
-@primary_tunnel: #FDEDC4;
+@primary_tunnel: #FFF6DE;
 @primary_tunnel_casing: #C2B48A;
 @secondary_tunnel: #FAFAFA;
 @secondary_tunnel_casing: #B8BCC2;
