@@ -124,7 +124,9 @@ void MyPosition::RenderMyPosition(ref_ptr<dp::GraphicsContext> context, ref_ptr<
 {
   m2::PointD const adjustedPos = df::AdjustPointForViewport(m2::PointD(m_position), screen);
 
-  if (m_showAzimuth)
+  // Melbourne fork: a Google Maps-style dot outside navigation (the heading cone is drawn by the app's live
+  // overlay); the 3D arrow only while following a route.
+  if (m_showAzimuth && m_isRoutingMode)
   {
     CHECK(m_arrow3d != nullptr, ());
     m_arrow3d->SetPosition(adjustedPos);

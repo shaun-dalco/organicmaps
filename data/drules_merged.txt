@@ -26,7 +26,7 @@ named-colors:
   GuiText #244D4D4D
   IsolineDepth #002676C4
   IsolineDepthText #001960A8
-  MyPositionAccuracy #EB000000
+  MyPositionAccuracy #D74285F4
   PoiDeletedMask #B3FFFFFF
   RoadShieldBlackText #00000000
   RoadShieldBlueBackground #001A5EC1

@@ -11,8 +11,8 @@ colors
 {
   GuiText-color: #4D4D4D;
   GuiText-opacity: 0.86;
-  MyPositionAccuracy-color: #000000;
-  MyPositionAccuracy-opacity: 0.08;
+  MyPositionAccuracy-color: #4285F4;
+  MyPositionAccuracy-opacity: 0.16;
   Selection-color: #1E96F0;
   Selection-opacity: 0.64;
   Route-color: #0087FF;

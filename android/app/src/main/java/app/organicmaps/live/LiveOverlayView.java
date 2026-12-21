@@ -30,6 +30,7 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
   private final TransitLayer mTransit;
   private final PlaneLayer mPlanes;
   private final LiveLayer[] mLayers;
+  private final HeadingCone mCone;
   @Nullable
   private MapViewport mViewport;
   @Nullable
@@ -57,6 +58,7 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
     mPlanes = new PlaneLayer(this);
     // Drawing order: radar under vehicles, planes on top.
     mLayers = new LiveLayer[] {mRadar, mTransit, mPlanes};
+    mCone = new HeadingCone(this);
     mTouchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
     setWillNotDraw(false);
     ViewCompat.setOnApplyWindowInsetsListener(this, (v, insets) -> {
@@ -144,6 +146,7 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
   {
     final Context context = getContext();
     final boolean running = mAttached && getWindowVisibility() == VISIBLE;
+    mCone.setListening(running);
     // Layers need a viewport before they start so their first request covers the visible area.
     if (running && mViewport != null)
       for (LiveLayer layer : mLayers)
@@ -174,6 +177,7 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
     // The overlay uses a flat projection, so it can't line up with the tilted 3D view.
     if (viewport == null || viewport.isPerspective)
       return;
+    mCone.draw(canvas, viewport);
     for (LiveLayer layer : mLayers)
       if (layer.isActive())
         layer.draw(canvas, viewport);
