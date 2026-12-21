@@ -19,6 +19,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -29,38 +30,62 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Live GPS positions of Melbourne metro trains and Yarra Trams from Transport Victoria's GTFS-Realtime feeds. Tapping
- * a vehicle draws its route and opens a drawer with its stops and live times.
+ * Live GPS positions of trains and trams from GTFS-Realtime feeds: Melbourne metro trains and Yarra Trams (Transport
+ * Victoria, needs a free key) and South East Queensland rail and G:link trams (Translink, no key). Only regions near
+ * the visible map are polled. Tapping a vehicle draws its route and opens a drawer with its stops and live times.
  */
 final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
 {
   private static final String TAG = TransitLayer.class.getSimpleName();
-  private static final String BASE_URL =
+  private static final String VIC_URL =
       "https://api.opendata.transport.vic.gov.au/opendata/public-transport/gtfs/realtime/v1/";
+  private static final String SEQ_URL = "https://gtfsrt.api.translink.com.au/api/realtime/SEQ/";
   private static final long POLL_SECONDS = 10;
   private static final long TRIP_UPDATE_SECONDS = 20;
   private static final long MOVE_ANIMATION_MS = 2500;
   /** Vehicles that have not reported for this long are dropped. */
   private static final long STALE_SECONDS = 10 * 60;
-  private static final TimeZone MELBOURNE = TimeZone.getTimeZone("Australia/Melbourne");
+  private static final int SEQ_TRAIN_DEFAULT = Color.rgb(0x27, 0x85, 0x5A);
+  private static final int SEQ_TRAM_DEFAULT = Color.rgb(0xFF, 0xC4, 0x25);
 
   private enum Kind
   {
-    TRAIN("metro"),
-    TRAM("tram");
+    TRAIN(TransitDb.Region.MELBOURNE, true, VIC_URL + "metro/vehicle-positions", VIC_URL + "metro/trip-updates"),
+    TRAM(TransitDb.Region.MELBOURNE, false, VIC_URL + "tram/vehicle-positions", VIC_URL + "tram/trip-updates"),
+    QLD_TRAIN(TransitDb.Region.SEQ, true, SEQ_URL + "VehiclePositions/Rail", SEQ_URL + "TripUpdates/Rail"),
+    QLD_TRAM(TransitDb.Region.SEQ, false, SEQ_URL + "VehiclePositions/Tram", SEQ_URL + "TripUpdates/Tram");
 
-    final String feed;
+    final TransitDb.Region region;
+    final boolean rail;
+    final String positionsUrl;
+    final String tripUpdatesUrl;
 
-    Kind(String feed)
+    Kind(TransitDb.Region region, boolean rail, String positionsUrl, String tripUpdatesUrl)
     {
-      this.feed = feed;
+      this.region = region;
+      this.rail = rail;
+      this.positionsUrl = positionsUrl;
+      this.tripUpdatesUrl = tripUpdatesUrl;
     }
+
+    boolean needsKey()
+    {
+      return region == TransitDb.Region.MELBOURNE;
+    }
+  }
+
+  /** Rough service areas (west, south, east, north in degrees); a region is polled while the map overlaps it. */
+  private static double[] bounds(@NonNull TransitDb.Region region)
+  {
+    return region == TransitDb.Region.MELBOURNE ? new double[] {143.6, -38.9, 146.2, -37.2}
+                                                : new double[] {151.8, -28.3, 153.7, -25.9};
   }
 
   private static final class Tracked
   {
     String key;
     Kind kind;
+    String routeId = "";
     String routeCode = "";
     String vehicleId = "";
     String label = "";
@@ -115,10 +140,17 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
   private boolean mKeyRejected;
   @Nullable
   private String mKey;
+  /** Visible area as west, south, east, north in degrees; read by the poll thread. */
+  @Nullable
+  private volatile double[] mVisible;
+  @NonNull
+  private volatile Map<String, TransitDb.Route> mSeqRoutes = new HashMap<>();
 
   // Selection.
   @Nullable
   private String mSelectedKey;
+  @Nullable
+  private Kind mSelectedKind;
   @Nullable
   private TransitDb.Trip mSelectedTrip;
   private boolean mTripLoading;
@@ -162,12 +194,47 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
   {
     final Context context = mHost.getContext();
     mKey = LiveLayers.getTransportVicKey(context);
-    if (mKey == null)
-      return;
     mKeyRejected = false;
     final long generation = ++mGeneration;
     final String key = mKey;
     mPoll = mHost.executor().scheduleWithFixedDelay(() -> poll(key, generation), 0, POLL_SECONDS, TimeUnit.SECONDS);
+  }
+
+  @Override
+  void onViewportChanged(@NonNull MapViewport viewport)
+  {
+    final int w = Math.max(1, mHost.getWidth());
+    final int h = Math.max(1, mHost.getHeight());
+    double west = Double.MAX_VALUE, east = -Double.MAX_VALUE, south = Double.MAX_VALUE, north = -Double.MAX_VALUE;
+    for (int i = 0; i < 4; ++i)
+    {
+      final double px = (i & 1) == 0 ? 0 : w;
+      final double py = (i & 2) == 0 ? 0 : h;
+      final double lon = viewport.toMercatorX(px, py);
+      final double lat = MapViewport.yToLat(viewport.toMercatorY(px, py));
+      west = Math.min(west, lon);
+      east = Math.max(east, lon);
+      south = Math.min(south, lat);
+      north = Math.max(north, lat);
+    }
+    final boolean wasUnknown = mVisible == null;
+    mVisible = new double[] {west, south, east, north};
+    // Start polling a newly visible region straight away rather than at the next tick.
+    if (wasUnknown && isActive() && mPoll != null)
+    {
+      final long generation = mGeneration;
+      final String key = mKey;
+      mHost.executor().execute(() -> poll(key, generation));
+    }
+  }
+
+  private boolean isVisible(@NonNull TransitDb.Region region)
+  {
+    final double[] v = mVisible;
+    if (v == null)
+      return false;
+    final double[] b = bounds(region);
+    return v[0] <= b[2] && v[2] >= b[0] && v[1] <= b[3] && v[3] >= b[1];
   }
 
   @Override
@@ -181,35 +248,42 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     mVehicles.clear();
   }
 
-  private void poll(@NonNull String key, long generation)
+  private void poll(@Nullable String key, long generation)
   {
-    try
+    final Map<Kind, List<GtfsRealtime.Vehicle>> results = new EnumMap<>(Kind.class);
+    for (Kind kind : Kind.values())
     {
-      final List<GtfsRealtime.Vehicle> trains =
-          GtfsRealtime.parseVehicles(Http.get(BASE_URL + Kind.TRAIN.feed + "/vehicle-positions", "KeyId", key));
-      final List<GtfsRealtime.Vehicle> trams =
-          GtfsRealtime.parseVehicles(Http.get(BASE_URL + Kind.TRAM.feed + "/vehicle-positions", "KeyId", key));
-      mHost.post(() -> {
-        if (generation != mGeneration)
-          return;
-        ++mPollCount;
-        update(trains, Kind.TRAIN);
-        update(trams, Kind.TRAM);
-        prune();
-        onSelectedVehicleUpdated();
-        mHost.postInvalidateOnAnimation();
-      });
+      if (!isVisible(kind.region) || (kind.needsKey() && key == null))
+        continue;
+      try
+      {
+        final byte[] feed = kind.needsKey() ? Http.get(kind.positionsUrl, "KeyId", key) : Http.get(kind.positionsUrl);
+        results.put(kind, GtfsRealtime.parseVehicles(feed));
+      }
+      catch (Http.HttpException e)
+      {
+        Logger.w(TAG, "Feed request failed: " + kind, e);
+        if (kind.needsKey() && (e.code == 401 || e.code == 403))
+          mHost.post(() -> onKeyRejected(generation));
+      }
+      catch (Exception e)
+      {
+        Logger.w(TAG, "Feed request failed: " + kind, e);
+      }
     }
-    catch (Http.HttpException e)
-    {
-      Logger.w(TAG, "Feed request failed", e);
-      if (e.code == 401 || e.code == 403)
-        mHost.post(() -> onKeyRejected(generation));
-    }
-    catch (Exception e)
-    {
-      Logger.w(TAG, "Feed request failed", e);
-    }
+    // Route names and colours for Queensland come from its timetable (downloaded once, then cached).
+    if (results.containsKey(Kind.QLD_TRAIN) || results.containsKey(Kind.QLD_TRAM))
+      mSeqRoutes = TransitDb.routes(mHost.getContext().getApplicationContext(), TransitDb.Region.SEQ);
+    mHost.post(() -> {
+      if (generation != mGeneration)
+        return;
+      ++mPollCount;
+      for (Map.Entry<Kind, List<GtfsRealtime.Vehicle>> e : results.entrySet())
+        update(e.getValue(), e.getKey());
+      prune(results.keySet());
+      onSelectedVehicleUpdated();
+      mHost.postInvalidateOnAnimation();
+    });
   }
 
   private void onKeyRejected(long generation)
@@ -220,7 +294,12 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     final Context context = mHost.getContext();
     Toast.makeText(context, R.string.live_transit_key_invalid, Toast.LENGTH_LONG).show();
     LiveLayers.setTransportVicKey(context, null);
-    LiveLayers.setEnabled(context, LiveLayers.Layer.TRANSIT, false);
+    // Keep the layer on for Queensland; just stop asking Transport Victoria.
+    mKey = null;
+    if (mPoll != null)
+      mPoll.cancel(false);
+    final long next = ++mGeneration;
+    mPoll = mHost.executor().scheduleWithFixedDelay(() -> poll(null, next), POLL_SECONDS, POLL_SECONDS, TimeUnit.SECONDS);
   }
 
   private void update(@NonNull List<GtfsRealtime.Vehicle> vehicles, @NonNull Kind kind)
@@ -253,6 +332,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
         t.y = y;
         t.moveStartMs = now;
       }
+      t.routeId = v.routeId;
       t.routeCode = routeCode(v.routeId);
       t.vehicleId = v.id;
       t.label = v.label;
@@ -267,30 +347,50 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     }
   }
 
-  private void prune()
+  /** Drops vehicles of the polled feeds that were missing from this poll, and vehicles of regions no longer polled. */
+  private void prune(@NonNull java.util.Set<Kind> polled)
   {
     final long nowSeconds = System.currentTimeMillis() / 1000;
     final Iterator<Tracked> it = mVehicles.values().iterator();
     while (it.hasNext())
     {
       final Tracked t = it.next();
-      if (t.lastSeenPoll != mPollCount || (t.timestamp > 0 && nowSeconds - t.timestamp > STALE_SECONDS))
+      final boolean regionGone = !polled.contains(t.kind) && !isVisible(t.kind.region);
+      if ((polled.contains(t.kind) && t.lastSeenPoll != mPollCount) || regionGone
+          || (t.timestamp > 0 && nowSeconds - t.timestamp > STALE_SECONDS))
         it.remove();
     }
   }
 
-  /** "aus:vic:vic-02-LIL:" -> "LIL", "aus:vic:vic-03-67:" -> "67". */
+  /**
+   * Short code for a badge. Victoria: "aus:vic:vic-02-LIL:" -> "LIL", "aus:vic:vic-03-67:" -> "67".
+   * Queensland: "BRCA-5" -> "BRCA", "L1-32" -> "L1".
+   */
   @NonNull
   static String routeCode(@NonNull String routeId)
   {
     final String s = routeId.endsWith(":") ? routeId.substring(0, routeId.length() - 1) : routeId;
+    if (!s.startsWith("aus:"))
+    {
+      final int dash = s.indexOf('-');
+      return dash > 0 ? s.substring(0, dash) : s;
+    }
     final int dash = s.lastIndexOf('-');
     return dash >= 0 ? s.substring(dash + 1) : s;
   }
 
   private int colorOf(@NonNull Tracked t)
   {
-    return t.kind == Kind.TRAIN ? MelbourneLines.trainColor(t.routeCode) : MelbourneLines.TRAM_GREEN;
+    switch (t.kind)
+    {
+    case TRAIN: return MelbourneLines.trainColor(t.routeCode);
+    case TRAM: return MelbourneLines.TRAM_GREEN;
+    default:
+      final TransitDb.Route route = mSeqRoutes.get(t.routeId);
+      if (route != null && route.color != 0)
+        return route.color;
+      return t.kind == Kind.QLD_TRAIN ? SEQ_TRAIN_DEFAULT : SEQ_TRAM_DEFAULT;
+    }
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -316,7 +416,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     boolean animating = false;
 
     // Trams first so trains, which are fewer and faster, stay on top; the selected vehicle last of all.
-    for (Kind kind : new Kind[] {Kind.TRAM, Kind.TRAIN})
+    for (Kind kind : new Kind[] {Kind.TRAM, Kind.QLD_TRAM, Kind.TRAIN, Kind.QLD_TRAIN})
     {
       for (Tracked t : mVehicles.values())
       {
@@ -348,7 +448,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
       canvas.drawCircle(px, py, 18 * mDensity, mHalo);
       mHalo.setAlpha(255);
     }
-    if (t.kind == Kind.TRAIN)
+    if (t.kind.rail)
       drawTrain(canvas, t, px, py, north, detailed, tiny);
     else
       drawTram(canvas, t, px, py, detailed, tiny);
@@ -392,7 +492,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
   private void drawTrain(@NonNull Canvas canvas, @NonNull Tracked t, float px, float py, float north,
                          boolean detailed, boolean tiny)
   {
-    mFill.setColor(MelbourneLines.trainColor(t.routeCode));
+    mFill.setColor(colorOf(t));
     if (tiny)
     {
       canvas.drawCircle(px, py, 3.5f * mDensity, mFill);
@@ -429,7 +529,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
 
   private void drawTram(@NonNull Canvas canvas, @NonNull Tracked t, float px, float py, boolean detailed, boolean tiny)
   {
-    mFill.setColor(MelbourneLines.TRAM_GREEN);
+    mFill.setColor(colorOf(t));
     if (tiny)
     {
       canvas.drawCircle(px, py, 2.5f * mDensity, mFill);
@@ -480,6 +580,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
       return;
     clearSelection(false);
     mSelectedKey = key;
+    mSelectedKind = t.kind;
     mSheet = mHost.infoSheet();
     if (mSheet != null)
       mSheet.open(this, true);
@@ -492,6 +593,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     final long selection = ++mSelectionGeneration;
     final String tripId = t.tripId;
     final Kind kind = t.kind;
+    final TransitDb.Region region = kind.region;
     mSelectedTrip = null;
     mRouteXY = new double[0];
     mStopXY = new double[0];
@@ -500,7 +602,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     updateSheet();
     final Context context = mHost.getContext().getApplicationContext();
     mHost.executor().execute(() -> {
-      final TransitDb.Trip trip = TransitDb.loadTrip(context, tripId);
+      final TransitDb.Trip trip = TransitDb.loadTrip(context, region, tripId);
       mHost.post(() -> {
         if (selection != mSelectionGeneration)
           return;
@@ -524,12 +626,12 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     if (mTripUpdatePoll != null)
       mTripUpdatePoll.cancel(false);
     final String key = mKey;
-    if (key == null)
+    if (kind.needsKey() && key == null)
       return;
     mTripUpdatePoll = mHost.executor().scheduleWithFixedDelay(() -> {
       try
       {
-        final byte[] feed = Http.get(BASE_URL + kind.feed + "/trip-updates", "KeyId", key);
+        final byte[] feed = kind.needsKey() ? Http.get(kind.tripUpdatesUrl, "KeyId", key) : Http.get(kind.tripUpdatesUrl);
         final List<GtfsRealtime.StopUpdate> updates = GtfsRealtime.parseTripUpdate(feed, tripId);
         mHost.post(() -> {
           if (selection != mSelectionGeneration)
@@ -605,11 +707,19 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     final TransitDb.Trip trip = mSelectedTrip;
     final Context context = mHost.getContext();
     final int color = t != null ? colorOf(t) : (trip != null && trip.routeColor != 0 ? trip.routeColor : Color.GRAY);
-    final boolean train = t == null ? trip != null && trip.routeId.contains("-02-") : t.kind == Kind.TRAIN;
+    final Kind kind = t != null ? t.kind : mSelectedKind;
+    final boolean train = kind != null && kind.rail;
+    final boolean queensland = kind != null && kind.region == TransitDb.Region.SEQ;
 
     final String badge = t != null ? t.routeCode : trip != null ? routeCode(trip.routeId) : "";
     String title;
-    if (train)
+    if (queensland)
+    {
+      // Translink names routes by their ends, e.g. "Brisbane City - Caboolture"; the headsign gives the direction.
+      final String name = trip != null && !trip.routeLongName.isEmpty() ? trip.routeLongName : badge;
+      title = train ? name + " train" : "G:link " + name;
+    }
+    else if (train)
     {
       final String line = trip != null && !trip.routeShortName.isEmpty()
                             ? trip.routeShortName
@@ -668,7 +778,8 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
   private void buildStopRows(@NonNull TransitDb.Trip trip, @Nullable Tracked t,
                              @NonNull List<LiveInfoSheet.StopRow> rows)
   {
-    final long midnight = serviceDayStart(t != null ? t.startDate : "");
+    final TimeZone zone = (t != null ? t.kind : mSelectedKind != null ? mSelectedKind : Kind.TRAIN).region.timeZone;
+    final long midnight = serviceDayStart(t != null ? t.startDate : "", zone);
     final long now = System.currentTimeMillis() / 1000;
     final Map<Integer, GtfsRealtime.StopUpdate> bySeq = new HashMap<>();
     int firstUpdateSeq = Integer.MAX_VALUE;
@@ -681,7 +792,7 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
       }
     }
     final SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
-    fmt.setTimeZone(MELBOURNE);
+    fmt.setTimeZone(zone);
 
     // Where the vehicle is: from the feed's stop sequence, else from the first predicted stop, else by the clock.
     int nextIndex = -1;
@@ -735,7 +846,9 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     {
       final TransitDb.Stop s = trip.stops.get(i);
       final LiveInfoSheet.StopRow r = new LiveInfoSheet.StopRow();
-      r.name = s.name;
+      // Translink names platforms "Morayfield station, platform 1"; the platform goes in the detail line instead.
+      final int comma = s.name.toLowerCase(Locale.ROOT).lastIndexOf(", platform");
+      r.name = comma > 0 ? s.name.substring(0, comma) : s.name;
       r.detail = s.platform.isEmpty() ? "" : "Platform " + s.platform;
       final long scheduled = midnight + s.arrival;
       r.past = i < nextIndex;
@@ -778,10 +891,10 @@ final class TransitLayer extends LiveLayer implements LiveInfoSheet.Listener
     return minutes > 0 ? "+" + minutes + " min" : "−" + -minutes + " min";
   }
 
-  /** Midnight in Melbourne of the GTFS service day (YYYYMMDD), or of today if unknown, in epoch seconds. */
-  private static long serviceDayStart(@NonNull String yyyymmdd)
+  /** Local midnight of the GTFS service day (YYYYMMDD), or of today if unknown, in epoch seconds. */
+  private static long serviceDayStart(@NonNull String yyyymmdd, @NonNull TimeZone zone)
   {
-    final Calendar cal = Calendar.getInstance(MELBOURNE);
+    final Calendar cal = Calendar.getInstance(zone);
     if (yyyymmdd.length() == 8)
     {
       try

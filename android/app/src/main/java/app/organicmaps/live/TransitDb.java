@@ -15,20 +15,47 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Timetable database for Melbourne trains and trams (stops, stop times and route shapes), built weekly by the
- * "Transit data" GitHub workflow from Transport Victoria's GTFS Schedule. Downloaded on first use and refreshed weekly.
+ * Timetable databases (stops, stop times and route shapes), one per region, built weekly by the "Transit data" GitHub
+ * workflow from the operators' GTFS Schedules. Each is downloaded on first use and refreshed weekly.
  */
 final class TransitDb
 {
   private static final String TAG = TransitDb.class.getSimpleName();
-  private static final String URL =
-      "https://github.com/shaun-dalco/organicmaps/releases/download/transit-data/transit.sqlite.gz";
+  private static final String BASE_URL = "https://github.com/shaun-dalco/organicmaps/releases/download/transit-data/";
   private static final long MAX_AGE_MS = TimeUnit.DAYS.toMillis(7);
+
+  enum Region
+  {
+    /** Transport Victoria: Melbourne metro trains and Yarra Trams. */
+    MELBOURNE("transit.sqlite", "Australia/Melbourne"),
+    /** Translink South East Queensland: Queensland Rail City network and G:link trams. */
+    SEQ("transit-seq.sqlite", "Australia/Brisbane");
+
+    final String fileName;
+    final TimeZone timeZone;
+
+    Region(String fileName, String timeZone)
+    {
+      this.fileName = fileName;
+      this.timeZone = TimeZone.getTimeZone(timeZone);
+    }
+  }
+
+  static final class Route
+  {
+    String shortName = "";
+    String longName = "";
+    int color;
+  }
 
   static final class Stop
   {
@@ -57,47 +84,55 @@ final class TransitDb
   }
 
   private static final Object sLock = new Object();
-  @Nullable
-  private static SQLiteDatabase sDb;
+  private static final Map<Region, SQLiteDatabase> sDbs = new EnumMap<>(Region.class);
+  private static final Map<Region, Map<String, Route>> sRoutes = new EnumMap<>(Region.class);
+  private static final Map<Region, Long> sLastFailure = new EnumMap<>(Region.class);
+  private static final long RETRY_MS = TimeUnit.MINUTES.toMillis(10);
 
   private TransitDb() {}
 
   @NonNull
-  private static File dbFile(@NonNull Context context)
+  private static File dbFile(@NonNull Context context, @NonNull Region region)
   {
-    return new File(new File(context.getFilesDir(), "live"), "transit.sqlite");
+    return new File(new File(context.getFilesDir(), "live"), region.fileName);
   }
 
   /** Opens the database, downloading it if missing or stale. Returns null if it is unavailable. */
   @WorkerThread
   @Nullable
-  private static SQLiteDatabase open(@NonNull Context context)
+  private static SQLiteDatabase open(@NonNull Context context, @NonNull Region region)
   {
     synchronized (sLock)
     {
-      final File file = dbFile(context);
+      SQLiteDatabase db = sDbs.get(region);
+      final File file = dbFile(context, region);
       final boolean stale = !file.exists() || System.currentTimeMillis() - file.lastModified() > MAX_AGE_MS;
-      if (stale)
+      final Long failed = sLastFailure.get(region);
+      if (stale && (failed == null || System.currentTimeMillis() - failed > RETRY_MS))
       {
         try
         {
-          download(file);
-          if (sDb != null)
+          download(BASE_URL + region.fileName + ".gz", file);
+          if (db != null)
           {
-            sDb.close();
-            sDb = null;
+            db.close();
+            db = null;
+            sDbs.remove(region);
+            sRoutes.remove(region);
           }
         }
         catch (IOException e)
         {
+          sLastFailure.put(region, System.currentTimeMillis());
           Logger.w(TAG, "Timetable download failed", e);
         }
       }
-      if (sDb == null && file.exists())
+      if (db == null && file.exists())
       {
         try
         {
-          sDb = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+          db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+          sDbs.put(region, db);
         }
         catch (Exception e)
         {
@@ -107,17 +142,17 @@ final class TransitDb
           file.delete();
         }
       }
-      return sDb;
+      return db;
     }
   }
 
-  private static void download(@NonNull File target) throws IOException
+  private static void download(@NonNull String url, @NonNull File target) throws IOException
   {
     final File dir = target.getParentFile();
     if (dir != null && !dir.exists() && !dir.mkdirs())
       throw new IOException("Can't create " + dir);
     final File tmp = new File(target.getPath() + ".part");
-    final HttpURLConnection conn = (HttpURLConnection) new URL(URL).openConnection();
+    final HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
     try
     {
       conn.setConnectTimeout(20_000);
@@ -143,9 +178,9 @@ final class TransitDb
 
   @WorkerThread
   @Nullable
-  static Trip loadTrip(@NonNull Context context, @NonNull String tripId)
+  static Trip loadTrip(@NonNull Context context, @NonNull Region region, @NonNull String tripId)
   {
-    final SQLiteDatabase db = open(context);
+    final SQLiteDatabase db = open(context, region);
     if (db == null)
       return null;
     synchronized (sLock)
@@ -190,6 +225,41 @@ final class TransitDb
         Logger.w(TAG, "Trip lookup failed for " + tripId, e);
         return null;
       }
+    }
+  }
+
+  /** Route names and colours of a region, keyed by route_id; empty if the timetable is unavailable. */
+  @WorkerThread
+  @NonNull
+  static Map<String, Route> routes(@NonNull Context context, @NonNull Region region)
+  {
+    final SQLiteDatabase db = open(context, region);
+    synchronized (sLock)
+    {
+      Map<String, Route> routes = sRoutes.get(region);
+      if (routes != null)
+        return routes;
+      routes = new HashMap<>();
+      if (db != null)
+      {
+        try (Cursor c = db.rawQuery("SELECT route_id, short_name, long_name, color FROM routes", null))
+        {
+          while (c.moveToNext())
+          {
+            final Route route = new Route();
+            route.shortName = nonNull(c.getString(1));
+            route.longName = nonNull(c.getString(2));
+            route.color = parseColor(c.getString(3));
+            routes.put(c.getString(0), route);
+          }
+        }
+        catch (Exception e)
+        {
+          Logger.w(TAG, "Route lookup failed", e);
+        }
+        sRoutes.put(region, routes);
+      }
+      return routes;
     }
   }
 

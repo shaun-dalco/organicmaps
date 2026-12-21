@@ -107,9 +107,16 @@ public class ToggleMapLayerFragment extends Fragment
     Context context = v.getContext();
     if (mode == Mode.LIVE_TRANSIT && !mode.isEnabled(context) && LiveLayers.getTransportVicKey(context) == null)
     {
-      TransportKeyDialog.show(context, () -> onItemClick(v, item));
+      // Melbourne needs a key; Queensland doesn't, so the layer can also be turned on without one.
+      TransportKeyDialog.show(context, () -> toggle(v, mode));
       return;
     }
+    toggle(v, mode);
+  }
+
+  private void toggle(@NonNull View v, @NonNull Mode mode)
+  {
+    final Context context = v.getContext();
     SharedPropertiesUtils.setLayerMarkerShownForLayerMode(mode);
     mode.setEnabled(context, !mode.isEnabled(context));
     // TODO: dirty hack :(

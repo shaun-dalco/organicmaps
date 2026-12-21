@@ -34,14 +34,22 @@ jobs:
           python3 tools/live_layers/build_transit_db.py gtfs.zip transit.sqlite
           gzip -9 transit.sqlite
 
+      # Translink South East Queensland: Queensland Rail City network (route_type 2) and G:link trams (0).
+      - name: Build Queensland database
+        run: |
+          curl -fsSL --retry 3 -o seq.zip https://gtfsrt.api.translink.com.au/GTFS/SEQ_GTFS.zip
+          ls -la seq.zip
+          python3 tools/live_layers/build_transit_db.py seq.zip transit-seq.sqlite 0,2
+          gzip -9 transit-seq.sqlite
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Built $(date -u '+%Y-%m-%d %H:%M UTC') from Transport Victoria GTFS Schedule (metro trains and trams)."
+          notes="Built $(date -u '+%Y-%m-%d %H:%M UTC') from Transport Victoria GTFS Schedule (metro trains and trams) and Translink SEQ GTFS (rail and G:link)."
           if gh release view transit-data >/dev/null 2>&1; then
-            gh release upload transit-data transit.sqlite.gz --clobber
+            gh release upload transit-data transit.sqlite.gz transit-seq.sqlite.gz --clobber
             gh release edit transit-data --notes "$notes"
           else
-            gh release create transit-data transit.sqlite.gz --title "Timetable data" --notes "$notes" --latest=false
+            gh release create transit-data transit.sqlite.gz transit-seq.sqlite.gz --title "Timetable data" --notes "$notes" --latest=false
           fi

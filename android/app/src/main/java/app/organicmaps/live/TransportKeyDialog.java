@@ -14,7 +14,8 @@ public final class TransportKeyDialog
 {
   private TransportKeyDialog() {}
 
-  public static void show(@NonNull Context context, @NonNull Runnable onSaved)
+  /** Asks for the key; {@code onDone} runs after it is saved, or when the user skips it (Queensland only). */
+  public static void show(@NonNull Context context, @NonNull Runnable onDone)
   {
     final EditText input = new EditText(context);
     input.setHint(R.string.live_transit_key_hint);
@@ -34,8 +35,9 @@ public final class TransportKeyDialog
           if (key.isEmpty())
             return;
           LiveLayers.setTransportVicKey(context, key);
-          onSaved.run();
+          onDone.run();
         })
+        .setNeutralButton(R.string.live_transit_key_skip, (dialog, which) -> onDone.run())
         .setNegativeButton(R.string.cancel, null)
         .show();
   }

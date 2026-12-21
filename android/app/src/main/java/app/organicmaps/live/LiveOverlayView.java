@@ -152,8 +152,8 @@ public class LiveOverlayView extends View implements MapViewport.Listener, LiveL
       for (LiveLayer layer : mLayers)
         layer.onViewportChanged(mViewport);
     mRadar.setActive(running && LiveLayers.isEnabled(context, LiveLayers.Layer.RAIN_RADAR));
-    mTransit.setActive(running && LiveLayers.isEnabled(context, LiveLayers.Layer.TRANSIT)
-                       && LiveLayers.getTransportVicKey(context) != null);
+    // Without a Transport Victoria key only the keyless regions (Queensland) are shown.
+    mTransit.setActive(running && LiveLayers.isEnabled(context, LiveLayers.Layer.TRANSIT));
     mPlanes.setActive(running && LiveLayers.isEnabled(context, LiveLayers.Layer.PLANES));
     invalidate();
   }

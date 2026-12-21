@@ -5,9 +5,10 @@
   <string name="button_layer_live_transit">Trains &amp; trams</string>
   <string name="button_layer_planes">Planes</string>
   <string name="live_transit_key_title">Transport Victoria API key</string>
-  <string name="live_transit_key_message">Paste the API key from your Transport Victoria Open Data account. It is only stored on this phone.</string>
+  <string name="live_transit_key_message">Paste the API key from your Transport Victoria Open Data account to see Melbourne trains and trams. It is only stored on this phone. Queensland trains and trams need no key.</string>
   <string name="live_transit_key_hint">API key</string>
-  <string name="live_transit_key_invalid">That key was rejected by Transport Victoria. Tap the layer to enter it again.</string>
+  <string name="live_transit_key_skip">Queensland only</string>
+  <string name="live_transit_key_invalid">That key was rejected by Transport Victoria. Turn the layer off and on again to enter a new one.</string>
   <string name="live_radar_time">Rain %1$s</string>
   <string name="live_radar_play">Play radar loop</string>
   <string name="live_radar_pause">Pause radar loop</string>

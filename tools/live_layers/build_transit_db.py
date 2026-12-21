@@ -4,7 +4,9 @@
 Reads Transport Victoria's GTFS Schedule zip (metro trains = folder 2, trams = folder 3) and writes a SQLite file with
 stop patterns and timings de-duplicated, so a trip costs a few bytes. Blobs are unsigned LEB128 varint lists.
 
-Usage: build_transit_db.py gtfs.zip out.sqlite
+Also reads any flat GTFS zip filtered to some route types, e.g. Translink SEQ rail and tram.
+
+Usage: build_transit_db.py gtfs.zip out.sqlite [route_types]
 """
 
 import csv
@@ -89,7 +91,85 @@ def encode_shape(points):
     return varints(out)
 
 
-def main(gtfs_path, out_path):
+def add_feed(db, zf, route_types, state):
+    """Adds one GTFS feed. With route_types, keeps only those routes and the trips, stops and shapes they use."""
+    stop_index, patterns, timings, shape_index = state["stops"], state["patterns"], state["timings"], state["shapes"]
+    routes = set()
+    for r in rows(zf, "routes.txt"):
+        if route_types is not None and r.get("route_type", "") not in route_types:
+            continue
+        routes.add(r["route_id"])
+        db.execute("INSERT OR REPLACE INTO routes VALUES (?,?,?,?)",
+                   (r["route_id"], r["route_short_name"], r["route_long_name"], r.get("route_color", "")))
+    trips = {}
+    for r in rows(zf, "trips.txt"):
+        if r["route_id"] in routes:
+            trips[r["trip_id"]] = (r["route_id"], r.get("trip_headsign", ""), r.get("shape_id", ""))
+    # stop_times is usually sorted by trip, but don't rely on it.
+    per_trip = {}
+    for r in rows(zf, "stop_times.txt"):
+        if r["trip_id"] not in trips:
+            continue
+        per_trip.setdefault(r["trip_id"], []).append(
+            (int(r["stop_sequence"]), r["stop_id"],
+             parse_time(r["arrival_time"] or r["departure_time"]),
+             parse_time(r["departure_time"] or r["arrival_time"])))
+    used_stops = {st[1] for sts in per_trip.values() for st in sts} if route_types is not None else None
+    for r in rows(zf, "stops.txt"):
+        if r["stop_id"] in stop_index or r.get("location_type", "") not in ("", "0"):
+            continue
+        if used_stops is not None and r["stop_id"] not in used_stops:
+            continue
+        idx = len(stop_index)
+        stop_index[r["stop_id"]] = idx
+        db.execute("INSERT INTO stops VALUES (?,?,?,?,?,?)",
+                   (idx, r["stop_id"], r["stop_name"], r.get("platform_code", ""),
+                    float(r["stop_lat"]), float(r["stop_lon"])))
+    used_shapes = {t[2] for t in trips.values()}
+    if "shapes.txt" in zf.namelist():
+        shape_points = {}
+        for r in rows(zf, "shapes.txt"):
+            if r["shape_id"] in used_shapes:
+                shape_points.setdefault(r["shape_id"], []).append(
+                    (int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
+        for sid, pts in shape_points.items():
+            pts.sort()
+            simple = simplify([(p[1], p[2]) for p in pts], SHAPE_TOLERANCE_DEG)
+            idx = len(shape_index)
+            shape_index[sid] = idx
+            db.execute("INSERT INTO shapes VALUES (?,?)", (idx, encode_shape(simple)))
+    count = 0
+    for trip_id, sts in per_trip.items():
+        sts.sort()
+        ids = [stop_index.get(s[1], -1) for s in sts]
+        if any(i < 0 for i in ids):
+            continue
+        stops_key = tuple(ids)
+        seqs = tuple(s[0] for s in sts)
+        seq_blob = b"" if seqs == tuple(range(1, len(seqs) + 1)) else varints(seqs)
+        pkey = (stops_key, seq_blob)
+        if pkey not in patterns:
+            patterns[pkey] = len(patterns)
+            db.execute("INSERT INTO patterns VALUES (?,?,?)", (patterns[pkey], varints(stops_key), seq_blob))
+        start = sts[0][2]
+        # Per stop: arrival offset from the previous departure, then dwell time.
+        flat, prev = [], start
+        for _, _, arr, dep in sts:
+            flat.append(max(0, arr - prev))
+            flat.append(max(0, dep - arr))
+            prev = max(prev, dep)
+        tkey = tuple(flat)
+        if tkey not in timings:
+            timings[tkey] = len(timings)
+            db.execute("INSERT INTO timings VALUES (?,?)", (timings[tkey], varints(tkey)))
+        route_id, headsign, shape_id = trips[trip_id]
+        db.execute("INSERT INTO trips VALUES (?,?,?,?,?,?,?)",
+                   (trip_id, route_id, headsign, patterns[pkey], timings[tkey], start, shape_index.get(shape_id, -1)))
+        count += 1
+    return count
+
+
+def main(gtfs_path, out_path, route_types=None):
     if os.path.exists(out_path):
         os.remove(out_path)
     db = sqlite3.connect(out_path)
@@ -106,77 +186,17 @@ def main(gtfs_path, out_path):
                            timing INTEGER, start INTEGER, shape INTEGER) WITHOUT ROWID;
         """
     )
-    stop_index, patterns, timings, shape_index = {}, {}, {}, {}
+    state = {"stops": {}, "patterns": {}, "timings": {}, "shapes": {}}
     stats = {}
     with zipfile.ZipFile(gtfs_path) as outer:
-        for mode in MODES:
-            inner = zipfile.ZipFile(io.BytesIO(outer.read(f"{mode}/google_transit.zip")))
-            for r in rows(inner, "routes.txt"):
-                db.execute("INSERT OR REPLACE INTO routes VALUES (?,?,?,?)",
-                           (r["route_id"], r["route_short_name"], r["route_long_name"], r.get("route_color", "")))
-            for r in rows(inner, "stops.txt"):
-                if r["stop_id"] in stop_index or r.get("location_type", "") not in ("", "0"):
-                    continue
-                idx = len(stop_index)
-                stop_index[r["stop_id"]] = idx
-                db.execute("INSERT INTO stops VALUES (?,?,?,?,?,?)",
-                           (idx, r["stop_id"], r["stop_name"], r.get("platform_code", ""),
-                            float(r["stop_lat"]), float(r["stop_lon"])))
-            # Shapes, simplified.
-            shape_points = {}
-            for r in rows(inner, "shapes.txt"):
-                shape_points.setdefault(r["shape_id"], []).append(
-                    (int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
-            for sid, pts in shape_points.items():
-                pts.sort()
-                simple = simplify([(p[1], p[2]) for p in pts], SHAPE_TOLERANCE_DEG)
-                idx = len(shape_index)
-                shape_index[sid] = idx
-                db.execute("INSERT INTO shapes VALUES (?,?)", (idx, encode_shape(simple)))
-            del shape_points
-            trips = {}
-            for r in rows(inner, "trips.txt"):
-                trips[r["trip_id"]] = (r["route_id"], r["trip_headsign"], r["shape_id"])
-            # stop_times is sorted by trip in these feeds, but don't rely on it.
-            per_trip = {}
-            for r in rows(inner, "stop_times.txt"):
-                per_trip.setdefault(r["trip_id"], []).append(
-                    (int(r["stop_sequence"]), stop_index.get(r["stop_id"], -1),
-                     parse_time(r["arrival_time"] or r["departure_time"]),
-                     parse_time(r["departure_time"] or r["arrival_time"])))
-            count = 0
-            for trip_id, sts in per_trip.items():
-                if trip_id not in trips:
-                    continue
-                sts.sort()
-                if any(s[1] < 0 for s in sts):
-                    continue
-                stops_key = tuple(s[1] for s in sts)
-                seqs = tuple(s[0] for s in sts)
-                seq_blob = b"" if seqs == tuple(range(1, len(seqs) + 1)) else varints(seqs)
-                pkey = (stops_key, seq_blob)
-                if pkey not in patterns:
-                    patterns[pkey] = len(patterns)
-                    db.execute("INSERT INTO patterns VALUES (?,?,?)",
-                               (patterns[pkey], varints(stops_key), seq_blob))
-                start = sts[0][2]
-                # Per stop: arrival offset from the previous departure, then dwell time.
-                flat, prev = [], start
-                for _, _, arr, dep in sts:
-                    flat.append(max(0, arr - prev))
-                    flat.append(max(0, dep - arr))
-                    prev = max(prev, dep)
-                tkey = tuple(flat)
-                if tkey not in timings:
-                    timings[tkey] = len(timings)
-                    db.execute("INSERT INTO timings VALUES (?,?)", (timings[tkey], varints(tkey)))
-                route_id, headsign, shape_id = trips[trip_id]
-                db.execute("INSERT INTO trips VALUES (?,?,?,?,?,?,?)",
-                           (trip_id, route_id, headsign, patterns[pkey], timings[tkey], start,
-                            shape_index.get(shape_id, -1)))
-                count += 1
-            stats[mode] = count
-            del per_trip, trips
+        if route_types is None:
+            # Transport Victoria: one inner feed per mode.
+            for mode in MODES:
+                inner = zipfile.ZipFile(io.BytesIO(outer.read(f"{mode}/google_transit.zip")))
+                stats[mode] = add_feed(db, inner, None, state)
+        else:
+            stats["+".join(sorted(route_types))] = add_feed(db, outer, route_types, state)
+    stop_index, patterns, timings, shape_index = state["stops"], state["patterns"], state["timings"], state["shapes"]
     db.execute("INSERT INTO meta VALUES ('version', '1')")
     db.execute("INSERT INTO meta VALUES ('source', ?)", (os.path.basename(gtfs_path),))
     db.commit()
@@ -187,4 +207,5 @@ def main(gtfs_path, out_path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    # Optional third argument: comma-separated GTFS route_types to keep from a single flat feed (e.g. "0,2").
+    main(sys.argv[1], sys.argv[2], set(sys.argv[3].split(",")) if len(sys.argv) > 3 else None)
