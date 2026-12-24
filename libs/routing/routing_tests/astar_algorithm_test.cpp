@@ -4,10 +4,13 @@
 #include "routing/base/astar_graph.hpp"
 #include "routing/base/routing_result.hpp"
 
+#include "routing/route_weight.hpp"
+
 #include "routing/routing_tests/routing_algorithm.hpp"
 
+#include "base/cancellable.hpp"
+
 #include <cstdint>
-#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -51,6 +54,80 @@ UNIT_TEST(AStarAlgorithm_Sample)
   vector<unsigned> const expectedRoute = {0, 1, 2, 3, 4};
 
   TestAStar(graph, expectedRoute, 23);
+}
+
+UNIT_TEST(AStarAlgorithm_ImprovedPathAndContextReuse)
+{
+  UndirectedGraph graph;
+  graph.AddEdge(0, 1, 10);
+  graph.AddEdge(0, 2, 1);
+  graph.AddEdge(2, 1, 2);
+  graph.AddEdge(1, 3, 1);
+  graph.AddEdge(4, 5, 1);
+
+  Algorithm algo;
+  Algorithm::Context context(graph);
+  vector<unsigned> visited;
+  auto const visit = [&](unsigned v)
+  {
+    visited.push_back(v);
+    return true;
+  };
+  algo.PropagateWave(graph, 0, visit, context);
+  // The stale entry for 1 must neither expand again nor overwrite its improved predecessor.
+  TEST_EQUAL(visited, (vector<unsigned>{0, 2, 1, 3}), ());
+  vector<unsigned> path;
+  context.ReconstructPath(3, path);
+  TEST_EQUAL(path, visited, ());
+  TEST_EQUAL(context.GetDistance(3), 4.0, ());
+  TEST(!context.FindParent(0), ());
+
+  algo.PropagateWave(graph, 4, visit, context);
+  TEST(!context.FindParent(3), ());
+  TEST_EQUAL(context.GetDistance(3), GetAStarWeightMax<double>(), ());
+  context.ReconstructPath(5, path);
+  TEST_EQUAL(path, (vector<unsigned>{4, 5}), ());
+}
+
+UNIT_TEST(AStarAlgorithm_ImprovePathAfterGrowth)
+{
+  // The direct edge queues the destination first. The cheaper path replaces
+  // its distance and parent after the search has visited thousands of vertices.
+  uint32_t constexpr finish = 10000;
+  UndirectedGraph graph;
+  graph.AddEdge(0, finish, finish + 1);
+  for (uint32_t i = 0; i < finish; ++i)
+    graph.AddEdge(i, i + 1, 1);
+
+  Algorithm::ParamsForTests<> params(graph, 0, finish);
+  RoutingResult<uint32_t, double> result;
+  auto const status = Algorithm().FindPath(params, result);
+  TEST_EQUAL(status, Algorithm::Result::OK, ());
+  TEST_EQUAL(result.m_distance, finish, ());
+  TEST_EQUAL(result.m_path.size(), finish + 1, ());
+  for (uint32_t i = 0; i <= finish; ++i)
+    TEST_EQUAL(result.m_path[i], i, ());
+
+  // Both waves must contribute to the same path when they meet in the middle.
+  set<uint32_t> targets;
+  auto visit = [&](uint32_t, uint32_t target) { targets.insert(target); };
+  base::Cancellable cancellable;
+  Algorithm::Params<decltype(visit)> bidirectional(graph, 0, finish, cancellable, std::move(visit));
+  RoutingResult<uint32_t, double> joined;
+  auto const joinedStatus = Algorithm().FindPathBidirectional(bidirectional, joined);
+  TEST_EQUAL(joinedStatus, Algorithm::Result::OK, ());
+  TEST_EQUAL(targets, (set<uint32_t>{0, finish}), ());
+  TEST_EQUAL(joined.m_path, result.m_path, ());
+  TEST_EQUAL(joined.m_distance, result.m_distance, ());
+}
+
+UNIT_TEST(RouteWeight_HalfSecondTransitTime)
+{
+  RouteWeight const ride(3600.0, 0, 0, 3600.0);
+  RouteWeight const wait(45.5, 0, 0, 45.5);
+  auto const total = ride + wait;
+  TEST_EQUAL(total.GetTransitTime(), 3645.5, ());
+  TEST_LESS(total, RouteWeight(3645.5, 0, 0, 3645.0), ());
 }
 
 UNIT_TEST(AStarAlgorithm_BidirectionalMultipleRoutesAfterQueueExhaustion)
